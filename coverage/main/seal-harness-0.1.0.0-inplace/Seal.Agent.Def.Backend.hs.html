@@ -1,0 +1,288 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Agent.Def.Backend
+<span class="lineno">    3 </span>  (
+<span class="lineno">    4 </span>    AgentDefBackend (..)
+<span class="lineno">    5 </span>  , ResolveResult (..)
+<span class="lineno">    6 </span>  , resolveAgentDefEntry
+<span class="lineno">    7 </span>  , noneBackend
+<span class="lineno">    8 </span>  , unionAgentDefBackend
+<span class="lineno">    9 </span>  , markdownAgentDefBackend
+<span class="lineno">   10 </span>  , workdirAgentDefBackend
+<span class="lineno">   11 </span>  , staticAgentDefBackend
+<span class="lineno">   12 </span>  , encodeAgentDef
+<span class="lineno">   13 </span>  , defPath
+<span class="lineno">   14 </span>  , decodeAgentDef
+<span class="lineno">   15 </span>  , composeDirSystemPrompt
+<span class="lineno">   16 </span>  , defaultSectionCharLimit
+<span class="lineno">   17 </span>  , DirAgentConfig (..)
+<span class="lineno">   18 </span>  , defaultDirAgentConfig
+<span class="lineno">   19 </span>  , dirAgentConfigCodec
+<span class="lineno">   20 </span>  , parseDirAgentConfig
+<span class="lineno">   21 </span>  , deriveAgentsMdId
+<span class="lineno">   22 </span>  ) where
+<span class="lineno">   23 </span>
+<span class="lineno">   24 </span>import Control.Monad (filterM, forM, forM_, when)
+<span class="lineno">   25 </span>import Data.IORef
+<span class="lineno">   26 </span>import Data.List (sortOn)
+<span class="lineno">   27 </span>import Data.Map.Strict (Map)
+<span class="lineno">   28 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   29 </span>import Data.Maybe (catMaybes, fromMaybe, isJust)
+<span class="lineno">   30 </span>import Data.Set qualified as Set
+<span class="lineno">   31 </span>import Data.Text (Text)
+<span class="lineno">   32 </span>import Data.Text qualified as T
+<span class="lineno">   33 </span>import Data.Text.IO qualified as TIO
+<span class="lineno">   34 </span>import System.Directory
+<span class="lineno">   35 </span>  ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory
+<span class="lineno">   36 </span>  , removeDirectory, removeFile, renameFile )
+<span class="lineno">   37 </span>import System.FilePath (takeDirectory, (&lt;/&gt;), (&lt;.&gt;))
+<span class="lineno">   38 </span>import System.Posix.Files (setFileMode)
+<span class="lineno">   39 </span>
+<span class="lineno">   40 </span>import Seal.Agent.Def.Types
+<span class="lineno">   41 </span>  ( AgentDef (..), AgentDefId (..), mkAgentDefId, agentDefIdText
+<span class="lineno">   42 </span>  , sanitizeAgentTextField, agentFieldCapSmall
+<span class="lineno">   43 </span>  )
+<span class="lineno">   44 </span>import Seal.Core.GroupName (checkGroupName)
+<span class="lineno">   45 </span>import Seal.Git.Repo (ConfigRepo, gitCommitAll)
+<span class="lineno">   46 </span>import Seal.Security.Path (WorkspaceRoot (..))
+<span class="lineno">   47 </span>import Seal.Text.LineFile (maxScanBytes)
+<span class="lineno">   48 </span>import Seal.Tools.Exec.WorkdirFs (WorkdirFs, mkLocalWorkdirFs)
+<span class="lineno">   49 </span>
+<span class="lineno">   50 </span>import Seal.Agent.Def.Workdir
+<span class="lineno">   51 </span>
+<span class="lineno">   52 </span>noneBackend :: IO AgentDefBackend
+<span class="lineno">   53 </span><span class="decl"><span class="istickedoff">noneBackend = do</span>
+<span class="lineno">   54 </span><span class="spaces">  </span><span class="istickedoff">ref &lt;- newIORef (Map.empty :: Map AgentDefId AgentDef)</span>
+<span class="lineno">   55 </span><span class="spaces">  </span><span class="istickedoff">pure AgentDefBackend</span>
+<span class="lineno">   56 </span><span class="spaces">    </span><span class="istickedoff">{ adbRead   = \aid -&gt; Map.lookup aid &lt;$&gt; readIORef ref</span>
+<span class="lineno">   57 </span><span class="spaces">    </span><span class="istickedoff">, adbUpdate = \d -&gt; modifyIORef' ref (Map.insert (adId d) d)</span>
+<span class="lineno">   58 </span><span class="spaces">    </span><span class="istickedoff">, adbList   = Map.elems &lt;$&gt; readIORef ref</span>
+<span class="lineno">   59 </span><span class="spaces">    </span><span class="istickedoff">, adbDelete = modifyIORef' ref . Map.delete</span>
+<span class="lineno">   60 </span><span class="spaces">    </span><span class="istickedoff">}</span></span>
+<span class="lineno">   61 </span>
+<span class="lineno">   62 </span>markdownAgentDefBackend :: FilePath -&gt; ConfigRepo -&gt; IO AgentDefBackend
+<span class="lineno">   63 </span><span class="decl"><span class="istickedoff">markdownAgentDefBackend dir repo = pure AgentDefBackend</span>
+<span class="lineno">   64 </span><span class="spaces">  </span><span class="istickedoff">{ adbRead   = readAgentDef dir</span>
+<span class="lineno">   65 </span><span class="spaces">  </span><span class="istickedoff">, adbUpdate = writeAgentDef dir repo</span>
+<span class="lineno">   66 </span><span class="spaces">  </span><span class="istickedoff">, adbList   = listAgentDefs dir</span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">, adbDelete = deleteAgentDef dir repo</span>
+<span class="lineno">   68 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">   69 </span>
+<span class="lineno">   70 </span>defFile :: FilePath -&gt; AgentDefId -&gt; FilePath
+<span class="lineno">   71 </span><span class="decl"><span class="istickedoff">defFile dir aid = dir &lt;/&gt; T.unpack (agentDefIdText aid) &lt;.&gt; &quot;md&quot;</span></span>
+<span class="lineno">   72 </span>
+<span class="lineno">   73 </span>defDir :: FilePath -&gt; AgentDefId -&gt; FilePath
+<span class="lineno">   74 </span><span class="decl"><span class="istickedoff">defDir dir aid = dir &lt;/&gt; T.unpack (agentDefIdText aid)</span></span>
+<span class="lineno">   75 </span>
+<span class="lineno">   76 </span>defPath :: FilePath -&gt; AgentDef -&gt; Either Text FilePath
+<span class="lineno">   77 </span><span class="decl"><span class="istickedoff">defPath root d = fmap (root &lt;/&gt;) (defRelPath d)</span></span>
+<span class="lineno">   78 </span>
+<span class="lineno">   79 </span>defRelPath :: AgentDef -&gt; Either Text FilePath
+<span class="lineno">   80 </span><span class="decl"><span class="istickedoff">defRelPath d =</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">case T.strip &lt;$&gt; adGroup d of</span>
+<span class="lineno">   82 </span><span class="spaces">    </span><span class="istickedoff">Just g | not (T.null g) -&gt;</span>
+<span class="lineno">   83 </span><span class="spaces">      </span><span class="istickedoff">(T.unpack g &lt;/&gt; base) &lt;$ checkGroupName g</span>
+<span class="lineno">   84 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; Right base</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   86 </span><span class="spaces">    </span><span class="istickedoff">base = T.unpack (agentDefIdText (adId d)) &lt;.&gt; &quot;md&quot;</span></span>
+<span class="lineno">   87 </span>
+<span class="lineno">   88 </span>writeAgentDef :: FilePath -&gt; ConfigRepo -&gt; AgentDef -&gt; IO ()
+<span class="lineno">   89 </span><span class="decl"><span class="istickedoff">writeAgentDef dir repo d = do</span>
+<span class="lineno">   90 </span><span class="spaces">  </span><span class="istickedoff">relPath &lt;- either (ioError . <span class="nottickedoff">userError . T.unpack</span>) pure (defRelPath d)</span>
+<span class="lineno">   91 </span><span class="spaces">  </span><span class="istickedoff">let path = dir &lt;/&gt; relPath</span>
+<span class="lineno">   92 </span><span class="spaces">      </span><span class="istickedoff">tmp  = path &lt;.&gt; &quot;tmp&quot;</span>
+<span class="lineno">   93 </span><span class="spaces">      </span><span class="istickedoff">parent = takeDirectory path</span>
+<span class="lineno">   94 </span><span class="spaces">  </span><span class="istickedoff">createDirectoryIfMissing True parent</span>
+<span class="lineno">   95 </span><span class="spaces">  </span><span class="istickedoff">TIO.writeFile tmp (encodeAgentDef d)</span>
+<span class="lineno">   96 </span><span class="spaces">  </span><span class="istickedoff">setFileMode tmp 0o600</span>
+<span class="lineno">   97 </span><span class="spaces">  </span><span class="istickedoff">renameFile tmp path</span>
+<span class="lineno">   98 </span><span class="spaces">  </span><span class="istickedoff">let rel = &quot;agents&quot; &lt;/&gt; relPath</span>
+<span class="lineno">   99 </span><span class="spaces">  </span><span class="istickedoff">_ &lt;- gitCommitAll repo rel (&quot;seal: AGENT_DEF write &quot; &lt;&gt; agentDefIdText (adId d))</span>
+<span class="lineno">  100 </span><span class="spaces">  </span><span class="istickedoff">removeDefFiles dir repo (adId d) (Just path) (&quot;seal: AGENT_DEF move &quot; &lt;&gt; agentDefIdText (adId d))</span></span>
+<span class="lineno">  101 </span>
+<span class="lineno">  102 </span>deleteAgentDef :: FilePath -&gt; ConfigRepo -&gt; AgentDefId -&gt; IO ()
+<span class="lineno">  103 </span><span class="decl"><span class="istickedoff">deleteAgentDef dir repo aid =</span>
+<span class="lineno">  104 </span><span class="spaces">  </span><span class="istickedoff">removeDefFiles dir repo aid Nothing (&quot;seal: AGENT_DEF delete &quot; &lt;&gt; agentDefIdText aid)</span></span>
+<span class="lineno">  105 </span>
+<span class="lineno">  106 </span>removeDefFiles :: FilePath -&gt; ConfigRepo -&gt; AgentDefId -&gt; Maybe FilePath -&gt; Text -&gt; IO ()
+<span class="lineno">  107 </span><span class="decl"><span class="istickedoff">removeDefFiles dir repo aid keep msg = do</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">let base = T.unpack (agentDefIdText aid) &lt;.&gt; &quot;md&quot;</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">groups &lt;- listGroupSubdirs dir</span>
+<span class="lineno">  110 </span><span class="spaces">  </span><span class="istickedoff">let groupedPaths = [ (Just (dir &lt;/&gt; T.unpack g), dir &lt;/&gt; T.unpack g &lt;/&gt; base) | g &lt;- groups ]</span>
+<span class="lineno">  111 </span><span class="spaces">      </span><span class="istickedoff">flatPath     = (Nothing, defFile dir aid)</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">candidates &lt;- filterM (doesFileExist . snd) (filter ((/= keep) . Just . snd) (groupedPaths ++ [flatPath]))</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">forM_ candidates $ \(mGroupDir, path) -&gt; do</span>
+<span class="lineno">  114 </span><span class="spaces">    </span><span class="istickedoff">removeFile path</span>
+<span class="lineno">  115 </span><span class="spaces">    </span><span class="istickedoff">let rel = &quot;agents&quot; &lt;/&gt; fromMaybe <span class="nottickedoff">base</span> (stripRoot dir path)</span>
+<span class="lineno">  116 </span><span class="spaces">    </span><span class="istickedoff">_ &lt;- gitCommitAll repo rel msg</span>
+<span class="lineno">  117 </span><span class="spaces">    </span><span class="istickedoff">forM_ mGroupDir $ \gDir -&gt; do</span>
+<span class="lineno">  118 </span><span class="spaces">      </span><span class="istickedoff">left &lt;- listDirectory gDir</span>
+<span class="lineno">  119 </span><span class="spaces">      </span><span class="istickedoff">when (null left) (removeDirectory gDir)</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  121 </span><span class="spaces">    </span><span class="istickedoff">stripRoot r p =</span>
+<span class="lineno">  122 </span><span class="spaces">      </span><span class="istickedoff">let r' = dropTrailingSlash r</span>
+<span class="lineno">  123 </span><span class="spaces">          </span><span class="istickedoff">p' = dropTrailingSlash p</span>
+<span class="lineno">  124 </span><span class="spaces">      </span><span class="istickedoff">in if <span class="tickonlytrue">r' `isPrefixPath` p'</span></span>
+<span class="lineno">  125 </span><span class="spaces">           </span><span class="istickedoff">then Just (drop (length r' + 1) p')</span>
+<span class="lineno">  126 </span><span class="spaces">           </span><span class="istickedoff">else <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  127 </span><span class="spaces">    </span><span class="istickedoff">dropTrailingSlash = reverse . dropWhile (== '/') . reverse</span>
+<span class="lineno">  128 </span><span class="spaces">    </span><span class="istickedoff">isPrefixPath pre s = take (length pre) s == pre</span></span>
+<span class="lineno">  129 </span>
+<span class="lineno">  130 </span>userDirFs :: FilePath -&gt; WorkdirFs
+<span class="lineno">  131 </span><span class="decl"><span class="istickedoff">userDirFs dir = mkLocalWorkdirFs (WorkspaceRoot dir) maxScanBytes</span></span>
+<span class="lineno">  132 </span>
+<span class="lineno">  133 </span>readAgentDef :: FilePath -&gt; AgentDefId -&gt; IO (Maybe AgentDef)
+<span class="lineno">  134 </span><span class="decl"><span class="istickedoff">readAgentDef dir aid = do</span>
+<span class="lineno">  135 </span><span class="spaces">  </span><span class="istickedoff">let flatPath = defFile dir aid</span>
+<span class="lineno">  136 </span><span class="spaces">  </span><span class="istickedoff">groups &lt;- listGroupSubdirs dir</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">let base = T.unpack (agentDefIdText aid) &lt;.&gt; &quot;md&quot;</span>
+<span class="lineno">  138 </span><span class="spaces">      </span><span class="istickedoff">groupedPaths = [ (<span class="nottickedoff">g</span>, dir &lt;/&gt; T.unpack g &lt;/&gt; base) | g &lt;- groups ]</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">mGrouped &lt;- firstMatchGrouped groupedPaths</span>
+<span class="lineno">  140 </span><span class="spaces">  </span><span class="istickedoff">case mGrouped of</span>
+<span class="lineno">  141 </span><span class="spaces">    </span><span class="istickedoff">Just d  -&gt; pure (Just d)</span>
+<span class="lineno">  142 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">  143 </span><span class="spaces">      </span><span class="istickedoff">flatExists &lt;- doesFileExist flatPath</span>
+<span class="lineno">  144 </span><span class="spaces">      </span><span class="istickedoff">if flatExists</span>
+<span class="lineno">  145 </span><span class="spaces">        </span><span class="istickedoff">then do</span>
+<span class="lineno">  146 </span><span class="spaces">          </span><span class="istickedoff">let dirPath = defDir dir aid</span>
+<span class="lineno">  147 </span><span class="spaces">          </span><span class="istickedoff">dirExists &lt;- doesDirectoryExist dirPath</span>
+<span class="lineno">  148 </span><span class="spaces">          </span><span class="istickedoff">when dirExists $</span>
+<span class="lineno">  149 </span><span class="spaces">            </span><span class="istickedoff">putStrLn (&quot;warning: agent def &quot; &lt;&gt; T.unpack (agentDefIdText aid)</span>
+<span class="lineno">  150 </span><span class="spaces">                      </span><span class="istickedoff">&lt;&gt; &quot; has both a flat file and a directory; flat file takes precedence&quot;)</span>
+<span class="lineno">  151 </span><span class="spaces">          </span><span class="istickedoff">content &lt;- TIO.readFile flatPath</span>
+<span class="lineno">  152 </span><span class="spaces">          </span><span class="istickedoff">pure (decodeAgentDef content)</span>
+<span class="lineno">  153 </span><span class="spaces">        </span><span class="istickedoff">else loadDirAgentDef (userDirFs dir) aid</span></span>
+<span class="lineno">  154 </span>
+<span class="lineno">  155 </span>listAgentDefs :: FilePath -&gt; IO [AgentDef]
+<span class="lineno">  156 </span><span class="decl"><span class="istickedoff">listAgentDefs dir = do</span>
+<span class="lineno">  157 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesDirectoryExist dir</span>
+<span class="lineno">  158 </span><span class="spaces">  </span><span class="istickedoff">if <span class="tickonlyfalse">not exists</span></span>
+<span class="lineno">  159 </span><span class="spaces">    </span><span class="istickedoff">then <span class="nottickedoff">pure []</span></span>
+<span class="lineno">  160 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  161 </span><span class="spaces">      </span><span class="istickedoff">entries &lt;- listDirectory dir</span>
+<span class="lineno">  162 </span><span class="spaces">      </span><span class="istickedoff">flatDefs &lt;- collectFlat dir entries</span>
+<span class="lineno">  163 </span><span class="spaces">      </span><span class="istickedoff">(groupDirs, dirSchemeDirs) &lt;- classifySubdirs dir entries</span>
+<span class="lineno">  164 </span><span class="spaces">      </span><span class="istickedoff">groupedDefs &lt;- collectGrouped dir groupDirs</span>
+<span class="lineno">  165 </span><span class="spaces">      </span><span class="istickedoff">let <span class="nottickedoff">groupSet = Set.fromList groupDirs</span></span>
+<span class="lineno">  166 </span><span class="spaces">      </span><span class="istickedoff">dirDefs  &lt;- collectDirs dir dirSchemeDirs (map adId (flatDefs ++ groupedDefs)) <span class="nottickedoff">groupSet</span></span>
+<span class="lineno">  167 </span><span class="spaces">      </span><span class="istickedoff">pure (sortOn (agentDefIdText . adId) (flatDefs ++ groupedDefs ++ dirDefs))</span></span>
+<span class="lineno">  168 </span>
+<span class="lineno">  169 </span>classifySubdirs :: FilePath -&gt; [FilePath] -&gt; IO ([Text], [FilePath])
+<span class="lineno">  170 </span><span class="decl"><span class="istickedoff">classifySubdirs dir entries = do</span>
+<span class="lineno">  171 </span><span class="spaces">  </span><span class="istickedoff">let visible = [e | e &lt;- entries, <span class="tickonlytrue">not (T.isPrefixOf &quot;.&quot; (T.pack e))</span>]</span>
+<span class="lineno">  172 </span><span class="spaces">  </span><span class="istickedoff">isDirBools &lt;- mapM (\e -&gt; doesDirectoryExist (dir &lt;/&gt; e)) visible</span>
+<span class="lineno">  173 </span><span class="spaces">  </span><span class="istickedoff">let dirNames = [e | (e, b) &lt;- zip visible isDirBools, b]</span>
+<span class="lineno">  174 </span><span class="spaces">  </span><span class="istickedoff">go dirNames ([], [])</span>
+<span class="lineno">  175 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  176 </span><span class="spaces">    </span><span class="istickedoff">go [] acc = pure acc</span>
+<span class="lineno">  177 </span><span class="spaces">    </span><span class="istickedoff">go (e:es) (gs, ds) = do</span>
+<span class="lineno">  178 </span><span class="spaces">      </span><span class="istickedoff">let gDir = dir &lt;/&gt; e</span>
+<span class="lineno">  179 </span><span class="spaces">      </span><span class="istickedoff">subEntries &lt;- listDirectory gDir</span>
+<span class="lineno">  180 </span><span class="spaces">      </span><span class="istickedoff">let mdFiles = [f | f &lt;- subEntries, <span class="tickonlytrue">&quot;.md&quot; `T.isSuffixOf` T.pack f</span>]</span>
+<span class="lineno">  181 </span><span class="spaces">      </span><span class="istickedoff">decoded &lt;- mapM (\f -&gt; decodeAgentDef &lt;$&gt; TIO.readFile (gDir &lt;/&gt; f)) mdFiles</span>
+<span class="lineno">  182 </span><span class="spaces">      </span><span class="istickedoff">if any isJust decoded</span>
+<span class="lineno">  183 </span><span class="spaces">        </span><span class="istickedoff">then go es (T.pack e : gs, ds)</span>
+<span class="lineno">  184 </span><span class="spaces">        </span><span class="istickedoff">else go es (gs, e : ds)</span></span>
+<span class="lineno">  185 </span>
+<span class="lineno">  186 </span>collectFlat :: FilePath -&gt; [FilePath] -&gt; IO [AgentDef]
+<span class="lineno">  187 </span><span class="decl"><span class="istickedoff">collectFlat dir entries = do</span>
+<span class="lineno">  188 </span><span class="spaces">  </span><span class="istickedoff">let mdFiles = [e | e &lt;- entries, &quot;.md&quot; `T.isSuffixOf` T.pack e]</span>
+<span class="lineno">  189 </span><span class="spaces">  </span><span class="istickedoff">defs &lt;- forM mdFiles $ \e -&gt; do</span>
+<span class="lineno">  190 </span><span class="spaces">    </span><span class="istickedoff">content &lt;- TIO.readFile (dir &lt;/&gt; e)</span>
+<span class="lineno">  191 </span><span class="spaces">    </span><span class="istickedoff">pure (decodeAgentDef content)</span>
+<span class="lineno">  192 </span><span class="spaces">  </span><span class="istickedoff">pure (catMaybes defs)</span></span>
+<span class="lineno">  193 </span>
+<span class="lineno">  194 </span>collectGrouped :: FilePath -&gt; [Text] -&gt; IO [AgentDef]
+<span class="lineno">  195 </span><span class="decl"><span class="istickedoff">collectGrouped dir groups = do</span>
+<span class="lineno">  196 </span><span class="spaces">  </span><span class="istickedoff">results &lt;- forM groups $ \g -&gt; do</span>
+<span class="lineno">  197 </span><span class="spaces">    </span><span class="istickedoff">let gDir = dir &lt;/&gt; T.unpack g</span>
+<span class="lineno">  198 </span><span class="spaces">    </span><span class="istickedoff">entries &lt;- listDirectory gDir</span>
+<span class="lineno">  199 </span><span class="spaces">    </span><span class="istickedoff">let mdFiles = [e | e &lt;- entries, <span class="tickonlytrue">&quot;.md&quot; `T.isSuffixOf` T.pack e</span>]</span>
+<span class="lineno">  200 </span><span class="spaces">    </span><span class="istickedoff">forM mdFiles $ \e -&gt; do</span>
+<span class="lineno">  201 </span><span class="spaces">      </span><span class="istickedoff">content &lt;- TIO.readFile (gDir &lt;/&gt; e)</span>
+<span class="lineno">  202 </span><span class="spaces">      </span><span class="istickedoff">pure (stampGroup g (decodeAgentDef content))</span>
+<span class="lineno">  203 </span><span class="spaces">  </span><span class="istickedoff">pure (concatMap catMaybes results)</span></span>
+<span class="lineno">  204 </span>
+<span class="lineno">  205 </span>collectDirs :: FilePath -&gt; [FilePath] -&gt; [AgentDefId] -&gt; Set.Set Text -&gt; IO [AgentDef]
+<span class="lineno">  206 </span><span class="decl"><span class="istickedoff">collectDirs dir dirSchemeDirs flatIds _groupSet = do</span>
+<span class="lineno">  207 </span><span class="spaces">  </span><span class="istickedoff">let flatIdTexts = Set.fromList (map agentDefIdText flatIds)</span>
+<span class="lineno">  208 </span><span class="spaces">  </span><span class="istickedoff">defs &lt;- forM dirSchemeDirs $ \e -&gt; do</span>
+<span class="lineno">  209 </span><span class="spaces">    </span><span class="istickedoff">case mkAgentDefId (T.pack e) of</span>
+<span class="lineno">  210 </span><span class="spaces">      </span><span class="istickedoff">Left _   -&gt; <span class="nottickedoff">pure Nothing</span></span>
+<span class="lineno">  211 </span><span class="spaces">      </span><span class="istickedoff">Right aid -&gt; do</span>
+<span class="lineno">  212 </span><span class="spaces">        </span><span class="istickedoff">if agentDefIdText aid `Set.member` flatIdTexts</span>
+<span class="lineno">  213 </span><span class="spaces">          </span><span class="istickedoff">then do</span>
+<span class="lineno">  214 </span><span class="spaces">            </span><span class="istickedoff">putStrLn (&quot;warning: agent def &quot; &lt;&gt; e</span>
+<span class="lineno">  215 </span><span class="spaces">                      </span><span class="istickedoff">&lt;&gt; &quot; has both a flat file and a directory; flat file takes precedence&quot;)</span>
+<span class="lineno">  216 </span><span class="spaces">            </span><span class="istickedoff">pure Nothing</span>
+<span class="lineno">  217 </span><span class="spaces">          </span><span class="istickedoff">else loadDirAgentDef (userDirFs dir) aid</span>
+<span class="lineno">  218 </span><span class="spaces">  </span><span class="istickedoff">pure (catMaybes defs)</span></span>
+<span class="lineno">  219 </span>
+<span class="lineno">  220 </span>listGroupSubdirs :: FilePath -&gt; IO [Text]
+<span class="lineno">  221 </span><span class="decl"><span class="istickedoff">listGroupSubdirs dir = do</span>
+<span class="lineno">  222 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesDirectoryExist dir</span>
+<span class="lineno">  223 </span><span class="spaces">  </span><span class="istickedoff">if <span class="tickonlyfalse">not exists</span></span>
+<span class="lineno">  224 </span><span class="spaces">    </span><span class="istickedoff">then <span class="nottickedoff">pure []</span></span>
+<span class="lineno">  225 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  226 </span><span class="spaces">      </span><span class="istickedoff">entries &lt;- listDirectory dir</span>
+<span class="lineno">  227 </span><span class="spaces">      </span><span class="istickedoff">let visible = [e | e &lt;- entries, <span class="tickonlytrue">not (T.isPrefixOf &quot;.&quot; (T.pack e))</span>]</span>
+<span class="lineno">  228 </span><span class="spaces">      </span><span class="istickedoff">ds &lt;- filterM (\e -&gt; doesDirectoryExist (dir &lt;/&gt; e)) (sortOn id visible)</span>
+<span class="lineno">  229 </span><span class="spaces">      </span><span class="istickedoff">pure (map T.pack ds)</span></span>
+<span class="lineno">  230 </span>
+<span class="lineno">  231 </span>stampGroup :: Text -&gt; Maybe AgentDef -&gt; Maybe AgentDef
+<span class="lineno">  232 </span><span class="decl"><span class="istickedoff">stampGroup g (Just d) = case adGroup d of</span>
+<span class="lineno">  233 </span><span class="spaces">  </span><span class="istickedoff">Just _  -&gt; Just d</span>
+<span class="lineno">  234 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; Just d { adGroup = Just (sanitizeAgentTextField agentFieldCapSmall g) }</span>
+<span class="lineno">  235 </span><span class="spaces"></span><span class="istickedoff">stampGroup _ Nothing = <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  236 </span>
+<span class="lineno">  237 </span>firstMatchGrouped :: [(Text, FilePath)] -&gt; IO (Maybe AgentDef)
+<span class="lineno">  238 </span><span class="decl"><span class="istickedoff">firstMatchGrouped []       = pure Nothing</span>
+<span class="lineno">  239 </span><span class="spaces"></span><span class="istickedoff">firstMatchGrouped ((g, p):ps) = do</span>
+<span class="lineno">  240 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist p</span>
+<span class="lineno">  241 </span><span class="spaces">  </span><span class="istickedoff">if not exists</span>
+<span class="lineno">  242 </span><span class="spaces">    </span><span class="istickedoff">then firstMatchGrouped ps</span>
+<span class="lineno">  243 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  244 </span><span class="spaces">      </span><span class="istickedoff">content &lt;- TIO.readFile p</span>
+<span class="lineno">  245 </span><span class="spaces">      </span><span class="istickedoff">case stampGroup <span class="nottickedoff">g</span> (decodeAgentDef content) of</span>
+<span class="lineno">  246 </span><span class="spaces">        </span><span class="istickedoff">Just d  -&gt; pure (Just d)</span>
+<span class="lineno">  247 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">firstMatchGrouped ps</span></span></span>
+<span class="lineno">  248 </span>
+<span class="lineno">  249 </span>unionAgentDefBackend :: AgentDefBackend -&gt; AgentDefBackend -&gt; AgentDefBackend
+<span class="lineno">  250 </span><span class="decl"><span class="istickedoff">unionAgentDefBackend workdir user = AgentDefBackend</span>
+<span class="lineno">  251 </span><span class="spaces">    </span><span class="istickedoff">{ adbRead   = \aid -&gt; do</span>
+<span class="lineno">  252 </span><span class="spaces">        </span><span class="istickedoff">mWd &lt;- adbRead workdir aid</span>
+<span class="lineno">  253 </span><span class="spaces">        </span><span class="istickedoff">case mWd of</span>
+<span class="lineno">  254 </span><span class="spaces">          </span><span class="istickedoff">Just d  -&gt; pure (Just d)</span>
+<span class="lineno">  255 </span><span class="spaces">          </span><span class="istickedoff">Nothing -&gt; adbRead user aid</span>
+<span class="lineno">  256 </span><span class="spaces">    </span><span class="istickedoff">, adbUpdate = adbUpdate user</span>
+<span class="lineno">  257 </span><span class="spaces">    </span><span class="istickedoff">, adbList   = do</span>
+<span class="lineno">  258 </span><span class="spaces">        </span><span class="istickedoff">wdDefs  &lt;- adbList workdir</span>
+<span class="lineno">  259 </span><span class="spaces">        </span><span class="istickedoff">userDefs &lt;- adbList user</span>
+<span class="lineno">  260 </span><span class="spaces">        </span><span class="istickedoff">let wdMap   = Map.fromList [(adId d, d) | d &lt;- wdDefs]</span>
+<span class="lineno">  261 </span><span class="spaces">            </span><span class="istickedoff">userMap = Map.fromList [(adId d, d) | d &lt;- userDefs]</span>
+<span class="lineno">  262 </span><span class="spaces">            </span><span class="istickedoff">merged  = Map.union wdMap userMap</span>
+<span class="lineno">  263 </span><span class="spaces">        </span><span class="istickedoff">pure (Map.elems merged)</span>
+<span class="lineno">  264 </span><span class="spaces">    </span><span class="istickedoff">, adbDelete = adbDelete user</span>
+<span class="lineno">  265 </span><span class="spaces">    </span><span class="istickedoff">}</span></span>
+
+</pre>
+</body>
+</html>

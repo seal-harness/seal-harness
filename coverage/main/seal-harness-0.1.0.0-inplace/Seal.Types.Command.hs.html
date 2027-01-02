@@ -1,0 +1,229 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>module Seal.Types.Command
+<span class="lineno">    2 </span>  ( Command(..)
+<span class="lineno">    3 </span>  , AccessControlAction(..)
+<span class="lineno">    4 </span>  , EnrollOptions(..)
+<span class="lineno">    5 </span>  , ConfigureOptions(..)
+<span class="lineno">    6 </span>  , AnalyzeOptions(..)
+<span class="lineno">    7 </span>  , pCommand
+<span class="lineno">    8 </span>  ) where
+<span class="lineno">    9 </span>
+<span class="lineno">   10 </span>import Data.Text (Text)
+<span class="lineno">   11 </span>import Data.Text qualified as T
+<span class="lineno">   12 </span>import Options.Applicative
+<span class="lineno">   13 </span>
+<span class="lineno">   14 </span>import Seal.Security.Policy (AutonomyLevel (..))
+<span class="lineno">   15 </span>
+<span class="lineno">   16 </span>data Command
+<span class="lineno">   17 </span>  = CommandNoOp
+<span class="lineno">   18 </span>  | CommandTui AutonomyLevel
+<span class="lineno">   19 </span>  | CommandServe AutonomyLevel (Maybe FilePath) Bool
+<span class="lineno">   20 </span>  | CommandAccessControl AccessControlAction
+<span class="lineno">   21 </span>  | CommandGenOpenApi
+<span class="lineno">   22 </span>  | CommandAnalyze !AnalyzeOptions
+<span class="lineno">   23 </span>  deriving (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   24 </span>
+<span class="lineno">   25 </span>data AccessControlAction
+<span class="lineno">   26 </span>  = AcStatus
+<span class="lineno">   27 </span>  | AcEnroll !EnrollOptions
+<span class="lineno">   28 </span>  | AcConfigure !ConfigureOptions
+<span class="lineno">   29 </span>  | AcDisable !Bool
+<span class="lineno">   30 </span>  | AcReset
+<span class="lineno">   31 </span>  | AcMigrateCredentials !Bool
+<span class="lineno">   32 </span>  deriving (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   33 </span>
+<span class="lineno">   34 </span>data ConfigureOptions = ConfigureOptions
+<span class="lineno">   35 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">coHost</span></span></span>     :: !(Maybe Text)
+<span class="lineno">   36 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">coPort</span></span></span>     :: !(Maybe Text)
+<span class="lineno">   37 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">coTls</span></span></span>      :: !Bool
+<span class="lineno">   38 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">coNoTls</span></span></span>    :: !Bool
+<span class="lineno">   39 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">coTlsCert</span></span></span>  :: !(Maybe FilePath)
+<span class="lineno">   40 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">coTlsKey</span></span></span>   :: !(Maybe FilePath)
+<span class="lineno">   41 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">coTlsHosts</span></span></span> :: ![Text]
+<span class="lineno">   42 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">coOrigin</span></span></span>   :: !(Maybe Text)
+<span class="lineno">   43 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">coRpId</span></span></span>     :: !(Maybe Text)
+<span class="lineno">   44 </span>  } deriving (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>data AnalyzeOptions = AnalyzeOptions
+<span class="lineno">   47 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">aoSessionDir</span></span></span> :: ![FilePath]
+<span class="lineno">   48 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">aoCsv</span></span></span>        :: !(Maybe FilePath)
+<span class="lineno">   49 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">aoTop</span></span></span>        :: !Int
+<span class="lineno">   50 </span>  } deriving (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   51 </span>
+<span class="lineno">   52 </span>pAnalyze :: Parser AnalyzeOptions
+<span class="lineno">   53 </span><span class="decl"><span class="istickedoff">pAnalyze = AnalyzeOptions</span>
+<span class="lineno">   54 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; many (strOption</span>
+<span class="lineno">   55 </span><span class="spaces">        </span><span class="istickedoff">( long &quot;session-dir&quot;</span>
+<span class="lineno">   56 </span><span class="spaces">       </span><span class="istickedoff">&lt;&gt; short 's'</span>
+<span class="lineno">   57 </span><span class="spaces">       </span><span class="istickedoff">&lt;&gt; metavar <span class="nottickedoff">&quot;DIR&quot;</span></span>
+<span class="lineno">   58 </span><span class="spaces">       </span><span class="istickedoff">&lt;&gt; help <span class="nottickedoff">&quot;A session directory (repeatable; at least one required)&quot;</span> ))</span>
+<span class="lineno">   59 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; optional (strOption</span>
+<span class="lineno">   60 </span><span class="spaces">        </span><span class="istickedoff">( long &quot;csv&quot;</span>
+<span class="lineno">   61 </span><span class="spaces">       </span><span class="istickedoff">&lt;&gt; metavar <span class="nottickedoff">&quot;FILE&quot;</span></span>
+<span class="lineno">   62 </span><span class="spaces">       </span><span class="istickedoff">&lt;&gt; help <span class="nottickedoff">&quot;Also write the CSV to FILE; '-' means stdout&quot;</span> ))</span>
+<span class="lineno">   63 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; option <span class="nottickedoff">auto</span></span>
+<span class="lineno">   64 </span><span class="spaces">        </span><span class="istickedoff">( long &quot;top&quot;</span>
+<span class="lineno">   65 </span><span class="spaces">       </span><span class="istickedoff">&lt;&gt; metavar <span class="nottickedoff">&quot;N&quot;</span></span>
+<span class="lineno">   66 </span><span class="spaces">       </span><span class="istickedoff">&lt;&gt; value 15</span>
+<span class="lineno">   67 </span><span class="spaces">       </span><span class="istickedoff">&lt;&gt; showDefault</span>
+<span class="lineno">   68 </span><span class="spaces">       </span><span class="istickedoff">&lt;&gt; help <span class="nottickedoff">&quot;How many rows each top-N table lists (0 omits the list)&quot;</span> )</span></span>
+<span class="lineno">   69 </span>
+<span class="lineno">   70 </span>data EnrollOptions = EnrollOptions
+<span class="lineno">   71 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">eoTtl</span></span></span>     :: !(Maybe String)
+<span class="lineno">   72 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">eoNoToken</span></span></span> :: !Bool
+<span class="lineno">   73 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">eoForce</span></span></span>   :: !Bool
+<span class="lineno">   74 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">eoCancel</span></span></span>  :: !Bool
+<span class="lineno">   75 </span>  } deriving (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   76 </span>
+<span class="lineno">   77 </span>pCommand :: Parser Command
+<span class="lineno">   78 </span><span class="decl"><span class="istickedoff">pCommand = hsubparser</span>
+<span class="lineno">   79 </span><span class="spaces">  </span><span class="istickedoff">$  command &quot;tui&quot; <span class="nottickedoff">(info (CommandTui &lt;$&gt; pAutonomy)</span></span>
+<span class="lineno">   80 </span><span class="spaces">                         </span><span class="istickedoff"><span class="nottickedoff">(progDesc &quot;Start the interactive terminal UI (TUI)&quot;))</span></span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; command &quot;serve&quot; (info (CommandServe &lt;$&gt; pAutonomy &lt;*&gt; pStaticDir &lt;*&gt; pNoEnrollmentToken)</span>
+<span class="lineno">   82 </span><span class="spaces">                            </span><span class="istickedoff">(progDesc &quot;Run the web gateway server&quot;))</span>
+<span class="lineno">   83 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; command &quot;access-control&quot;</span>
+<span class="lineno">   84 </span><span class="spaces">       </span><span class="istickedoff"><span class="nottickedoff">(info (pAccessControl &lt;**&gt; helper)</span></span>
+<span class="lineno">   85 </span><span class="spaces">             </span><span class="istickedoff"><span class="nottickedoff">(progDesc &quot;Manage passkey access control (security.toml, credentials.toml)&quot;))</span></span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; command &quot;gen-openapi&quot; <span class="nottickedoff">(info (pure CommandGenOpenApi)</span></span>
+<span class="lineno">   87 </span><span class="spaces">                                  </span><span class="istickedoff"><span class="nottickedoff">(progDesc &quot;Print the OpenAPI 3.1 spec (JSON) to stdout&quot;))</span></span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; command &quot;analyze&quot; (info (CommandAnalyze &lt;$&gt; pAnalyze)</span>
+<span class="lineno">   89 </span><span class="spaces">                              </span><span class="istickedoff">(progDesc <span class="nottickedoff">&quot;Analyze a session: where the time went, its context, and its truncations&quot;</span>))</span></span>
+<span class="lineno">   90 </span>
+<span class="lineno">   91 </span>pAccessControl :: Parser Command
+<span class="lineno">   92 </span><span class="decl"><span class="nottickedoff">pAccessControl = CommandAccessControl &lt;$&gt; hsubparser</span>
+<span class="lineno">   93 </span><span class="spaces">  </span><span class="nottickedoff">(  command &quot;status&quot;</span>
+<span class="lineno">   94 </span><span class="spaces">       </span><span class="nottickedoff">(info (pure AcStatus)</span>
+<span class="lineno">   95 </span><span class="spaces">             </span><span class="nottickedoff">(progDesc &quot;Print the access-control mode, origin and enrolled credentials&quot;))</span>
+<span class="lineno">   96 </span><span class="spaces">  </span><span class="nottickedoff">&lt;&gt; command &quot;enroll&quot;</span>
+<span class="lineno">   97 </span><span class="spaces">       </span><span class="nottickedoff">(info (AcEnroll &lt;$&gt; pEnroll)</span>
+<span class="lineno">   98 </span><span class="spaces">             </span><span class="nottickedoff">(progDesc &quot;Mint a one-time enrollment grant (token on stdout, hints on stderr)&quot;))</span>
+<span class="lineno">   99 </span><span class="spaces">  </span><span class="nottickedoff">&lt;&gt; command &quot;configure&quot;</span>
+<span class="lineno">  100 </span><span class="spaces">       </span><span class="nottickedoff">(info (AcConfigure &lt;$&gt; pConfigure)</span>
+<span class="lineno">  101 </span><span class="spaces">             </span><span class="nottickedoff">(progDesc &quot;Set the gateway bind host/port, TLS and passkey origin before first enrollment&quot;))</span>
+<span class="lineno">  102 </span><span class="spaces">  </span><span class="nottickedoff">&lt;&gt; command &quot;disable&quot;</span>
+<span class="lineno">  103 </span><span class="spaces">       </span><span class="nottickedoff">(info (AcDisable &lt;$&gt; pDisableConfirm)</span>
+<span class="lineno">  104 </span><span class="spaces">             </span><span class="nottickedoff">(progDesc &quot;Turn access control off, keeping credentials (requires --yes)&quot;))</span>
+<span class="lineno">  105 </span><span class="spaces">  </span><span class="nottickedoff">&lt;&gt; command &quot;reset&quot;</span>
+<span class="lineno">  106 </span><span class="spaces">       </span><span class="nottickedoff">(info (AcReset &lt;$ pResetConfirm)</span>
+<span class="lineno">  107 </span><span class="spaces">             </span><span class="nottickedoff">(progDesc &quot;Remove the credentials and the section so you can re-enroll (requires --yes)&quot;))</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="nottickedoff">&lt;&gt; command &quot;migrate-credentials&quot;</span>
+<span class="lineno">  109 </span><span class="spaces">       </span><span class="nottickedoff">(info (AcMigrateCredentials &lt;$&gt; pMigrateForce &lt;* pMigrateConfirm)</span>
+<span class="lineno">  110 </span><span class="spaces">             </span><span class="nottickedoff">(progDesc &quot;Move passkeys out of security.toml into credentials.toml (requires --yes)&quot;))</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="nottickedoff">)</span></span>
+<span class="lineno">  112 </span>
+<span class="lineno">  113 </span>pEnroll :: Parser EnrollOptions
+<span class="lineno">  114 </span><span class="decl"><span class="nottickedoff">pEnroll = EnrollOptions</span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="nottickedoff">&lt;$&gt; optional (strOption</span>
+<span class="lineno">  116 </span><span class="spaces">        </span><span class="nottickedoff">( long &quot;ttl&quot;</span>
+<span class="lineno">  117 </span><span class="spaces">       </span><span class="nottickedoff">&lt;&gt; metavar &quot;N[s|m|h]&quot;</span>
+<span class="lineno">  118 </span><span class="spaces">       </span><span class="nottickedoff">&lt;&gt; help &quot;Grant lifetime, e.g. 90s, 10m, 1h (default 10m, window 5m; 30s-24h)&quot;</span>
+<span class="lineno">  119 </span><span class="spaces">       </span><span class="nottickedoff">))</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="nottickedoff">&lt;*&gt; switch</span>
+<span class="lineno">  121 </span><span class="spaces">        </span><span class="nottickedoff">( long &quot;no-token&quot;</span>
+<span class="lineno">  122 </span><span class="spaces">       </span><span class="nottickedoff">&lt;&gt; help &quot;Mint a loopback-only enrollment window instead of a token (bootstrap only)&quot;</span>
+<span class="lineno">  123 </span><span class="spaces">        </span><span class="nottickedoff">)</span>
+<span class="lineno">  124 </span><span class="spaces">  </span><span class="nottickedoff">&lt;*&gt; switch</span>
+<span class="lineno">  125 </span><span class="spaces">        </span><span class="nottickedoff">( long &quot;force&quot;</span>
+<span class="lineno">  126 </span><span class="spaces">       </span><span class="nottickedoff">&lt;&gt; help &quot;Replace an outstanding grant instead of refusing&quot;</span>
+<span class="lineno">  127 </span><span class="spaces">        </span><span class="nottickedoff">)</span>
+<span class="lineno">  128 </span><span class="spaces">  </span><span class="nottickedoff">&lt;*&gt; switch</span>
+<span class="lineno">  129 </span><span class="spaces">        </span><span class="nottickedoff">( long &quot;cancel&quot;</span>
+<span class="lineno">  130 </span><span class="spaces">       </span><span class="nottickedoff">&lt;&gt; help &quot;Drop the outstanding grant, its claims and its token file&quot;</span>
+<span class="lineno">  131 </span><span class="spaces">        </span><span class="nottickedoff">)</span></span>
+<span class="lineno">  132 </span>
+<span class="lineno">  133 </span>pConfigure :: Parser ConfigureOptions
+<span class="lineno">  134 </span><span class="decl"><span class="nottickedoff">pConfigure = ConfigureOptions</span>
+<span class="lineno">  135 </span><span class="spaces">  </span><span class="nottickedoff">&lt;$&gt; optionalText &quot;host&quot; &quot;HOST&quot; &quot;Bind host (a name, an address, or 0.0.0.0 for every interface)&quot;</span>
+<span class="lineno">  136 </span><span class="spaces">  </span><span class="nottickedoff">&lt;*&gt; optionalText &quot;port&quot; &quot;PORT&quot;</span>
+<span class="lineno">  137 </span><span class="spaces">        </span><span class="nottickedoff">&quot;Bind port (1-65535); must match the port clients use&quot;</span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="nottickedoff">&lt;*&gt; switch</span>
+<span class="lineno">  139 </span><span class="spaces">        </span><span class="nottickedoff">( long &quot;tls&quot;</span>
+<span class="lineno">  140 </span><span class="spaces">       </span><span class="nottickedoff">&lt;&gt; help &quot;Serve HTTPS (with --tls-cert/--tls-key, or a generated self-signed pair)&quot;</span>
+<span class="lineno">  141 </span><span class="spaces">        </span><span class="nottickedoff">)</span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="nottickedoff">&lt;*&gt; switch</span>
+<span class="lineno">  143 </span><span class="spaces">        </span><span class="nottickedoff">( long &quot;no-tls&quot;</span>
+<span class="lineno">  144 </span><span class="spaces">       </span><span class="nottickedoff">&lt;&gt; help &quot;Serve HTTP; clears tls_cert, tls_key and tls_hosts&quot;</span>
+<span class="lineno">  145 </span><span class="spaces">        </span><span class="nottickedoff">)</span>
+<span class="lineno">  146 </span><span class="spaces">  </span><span class="nottickedoff">&lt;*&gt; optionalFilePath &quot;tls-cert&quot; &quot;PATH&quot; &quot;PEM certificate chain (implies TLS)&quot;</span>
+<span class="lineno">  147 </span><span class="spaces">  </span><span class="nottickedoff">&lt;*&gt; optionalFilePath &quot;tls-key&quot; &quot;PATH&quot; &quot;PEM private key (implies TLS)&quot;</span>
+<span class="lineno">  148 </span><span class="spaces">  </span><span class="nottickedoff">&lt;*&gt; many (T.pack &lt;$&gt; strOption</span>
+<span class="lineno">  149 </span><span class="spaces">        </span><span class="nottickedoff">( long &quot;tls-host&quot;</span>
+<span class="lineno">  150 </span><span class="spaces">       </span><span class="nottickedoff">&lt;&gt; metavar &quot;NAME&quot;</span>
+<span class="lineno">  151 </span><span class="spaces">       </span><span class="nottickedoff">&lt;&gt; help &quot;Replace the generated certificate's SAN names (repeatable; requires TLS)&quot;</span>
+<span class="lineno">  152 </span><span class="spaces">        </span><span class="nottickedoff">))</span>
+<span class="lineno">  153 </span><span class="spaces">  </span><span class="nottickedoff">&lt;*&gt; optionalText &quot;origin&quot; &quot;URL&quot;</span>
+<span class="lineno">  154 </span><span class="spaces">        </span><span class="nottickedoff">&quot;External origin clients use (https://name[:port]); also allowlisted for the WebSocket&quot;</span>
+<span class="lineno">  155 </span><span class="spaces">  </span><span class="nottickedoff">&lt;*&gt; optionalText &quot;rp-id&quot; &quot;DOMAIN&quot;</span>
+<span class="lineno">  156 </span><span class="spaces">        </span><span class="nottickedoff">&quot;WebAuthn relying-party id (defaults to the origin host)&quot;</span>
+<span class="lineno">  157 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  158 </span><span class="spaces">    </span><span class="nottickedoff">optionalText longName meta desc =</span>
+<span class="lineno">  159 </span><span class="spaces">      </span><span class="nottickedoff">(T.pack &lt;$&gt;) &lt;$&gt; optional (strOption</span>
+<span class="lineno">  160 </span><span class="spaces">        </span><span class="nottickedoff">( long longName &lt;&gt; metavar meta &lt;&gt; help desc ))</span>
+<span class="lineno">  161 </span><span class="spaces">    </span><span class="nottickedoff">optionalFilePath longName meta desc =</span>
+<span class="lineno">  162 </span><span class="spaces">      </span><span class="nottickedoff">optional (strOption</span>
+<span class="lineno">  163 </span><span class="spaces">        </span><span class="nottickedoff">( long longName &lt;&gt; metavar meta &lt;&gt; help desc ))</span></span>
+<span class="lineno">  164 </span>
+<span class="lineno">  165 </span>pMigrateForce :: Parser Bool
+<span class="lineno">  166 </span><span class="decl"><span class="nottickedoff">pMigrateForce = switch</span>
+<span class="lineno">  167 </span><span class="spaces">  </span><span class="nottickedoff">( long &quot;force&quot;</span>
+<span class="lineno">  168 </span><span class="spaces"> </span><span class="nottickedoff">&lt;&gt; help &quot;Drop the stale tables even if credentials.toml already exists (the store is never overwritten)&quot;</span>
+<span class="lineno">  169 </span><span class="spaces">  </span><span class="nottickedoff">)</span></span>
+<span class="lineno">  170 </span>
+<span class="lineno">  171 </span>pMigrateConfirm :: Parser ()
+<span class="lineno">  172 </span><span class="decl"><span class="nottickedoff">pMigrateConfirm = flag' ()</span>
+<span class="lineno">  173 </span><span class="spaces">  </span><span class="nottickedoff">( long &quot;yes&quot;</span>
+<span class="lineno">  174 </span><span class="spaces"> </span><span class="nottickedoff">&lt;&gt; help &quot;Confirm rewriting security.toml&quot;</span>
+<span class="lineno">  175 </span><span class="spaces">  </span><span class="nottickedoff">)</span></span>
+<span class="lineno">  176 </span>
+<span class="lineno">  177 </span>pResetConfirm :: Parser AccessControlAction
+<span class="lineno">  178 </span><span class="decl"><span class="nottickedoff">pResetConfirm = flag' AcReset</span>
+<span class="lineno">  179 </span><span class="spaces">  </span><span class="nottickedoff">( long &quot;yes&quot;</span>
+<span class="lineno">  180 </span><span class="spaces"> </span><span class="nottickedoff">&lt;&gt; help &quot;Confirm removing the access_control section (anyone who can reach the gateway can re-enroll)&quot;</span>
+<span class="lineno">  181 </span><span class="spaces">  </span><span class="nottickedoff">)</span></span>
+<span class="lineno">  182 </span>
+<span class="lineno">  183 </span>pDisableConfirm :: Parser Bool
+<span class="lineno">  184 </span><span class="decl"><span class="nottickedoff">pDisableConfirm = switch</span>
+<span class="lineno">  185 </span><span class="spaces">  </span><span class="nottickedoff">( long &quot;yes&quot;</span>
+<span class="lineno">  186 </span><span class="spaces"> </span><span class="nottickedoff">&lt;&gt; help &quot;Confirm turning access control off (anyone who can reach the gateway gets full control)&quot;</span>
+<span class="lineno">  187 </span><span class="spaces">  </span><span class="nottickedoff">)</span></span>
+<span class="lineno">  188 </span>
+<span class="lineno">  189 </span>pAutonomy :: Parser AutonomyLevel
+<span class="lineno">  190 </span><span class="decl"><span class="istickedoff">pAutonomy = flag Supervised Full</span>
+<span class="lineno">  191 </span><span class="spaces">  </span><span class="istickedoff">( long &quot;yolo&quot;</span>
+<span class="lineno">  192 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; help &quot;Bypass the approval gate so untrusted opcodes run without prompting (ACK audit still recorded)&quot;</span>
+<span class="lineno">  193 </span><span class="spaces">  </span><span class="istickedoff">)</span></span>
+<span class="lineno">  194 </span>
+<span class="lineno">  195 </span>pStaticDir :: Parser (Maybe FilePath)
+<span class="lineno">  196 </span><span class="decl"><span class="istickedoff">pStaticDir = optional (strOption</span>
+<span class="lineno">  197 </span><span class="spaces">  </span><span class="istickedoff">( long &quot;static-dir&quot;</span>
+<span class="lineno">  198 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; metavar &quot;DIR&quot;</span>
+<span class="lineno">  199 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; help &quot;Serve static UI assets from DIR instead of the embedded bundle (dev mode)&quot;</span>
+<span class="lineno">  200 </span><span class="spaces">  </span><span class="istickedoff">))</span></span>
+<span class="lineno">  201 </span>
+<span class="lineno">  202 </span>pNoEnrollmentToken :: Parser Bool
+<span class="lineno">  203 </span><span class="decl"><span class="istickedoff">pNoEnrollmentToken = switch</span>
+<span class="lineno">  204 </span><span class="spaces">  </span><span class="istickedoff">( long &quot;no-enrollment-token&quot;</span>
+<span class="lineno">  205 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; help &quot;Skip the enrollment token on first run (for a gateway behind a firewall/VPN)&quot;</span>
+<span class="lineno">  206 </span><span class="spaces">  </span><span class="istickedoff">)</span></span>
+
+</pre>
+</body>
+</html>

@@ -1,0 +1,128 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>module Seal.AppMain
+<span class="lineno">    2 </span>  ( appMain
+<span class="lineno">    3 </span>  , reorderGlobalArgs
+<span class="lineno">    4 </span>  , withDefaultArgs
+<span class="lineno">    5 </span>  , raisedOpenFileLimits
+<span class="lineno">    6 </span>  ) where
+<span class="lineno">    7 </span>
+<span class="lineno">    8 </span>import Control.Exception (IOException, catch)
+<span class="lineno">    9 </span>import Control.Monad.IO.Class (liftIO)
+<span class="lineno">   10 </span>import Control.Lens (view)
+<span class="lineno">   11 </span>import System.Environment (getArgs, withArgs)
+<span class="lineno">   12 </span>import qualified Configuration.Utils as CUtils
+<span class="lineno">   13 </span>import System.Exit (exitWith)
+<span class="lineno">   14 </span>import System.Posix.Resource
+<span class="lineno">   15 </span>  ( ResourceLimits (..), Resource (ResourceOpenFiles)
+<span class="lineno">   16 </span>  , getResourceLimit, setResourceLimit )
+<span class="lineno">   17 </span>
+<span class="lineno">   18 </span>import Seal.Logging.Logger (withSealLogger, logIO)
+<span class="lineno">   19 </span>import Seal.Logging.Global (setGlobalLogger)
+<span class="lineno">   20 </span>import Seal.Types.Config
+<span class="lineno">   21 </span>import Seal.Types.Command
+<span class="lineno">   22 </span>import Seal.Types.Env
+<span class="lineno">   23 </span>import Seal.Types.App
+<span class="lineno">   24 </span>import qualified Seal.Tui
+<span class="lineno">   25 </span>import qualified Seal.Command.AccessControl
+<span class="lineno">   26 </span>import qualified Seal.Command.Analyze
+<span class="lineno">   27 </span>import qualified Seal.Command.Serve
+<span class="lineno">   28 </span>import qualified Seal.Gateway.OpenApi
+<span class="lineno">   29 </span>
+<span class="lineno">   30 </span>import Data.ByteString.Lazy qualified as BL
+<span class="lineno">   31 </span>import Data.Text qualified as T
+<span class="lineno">   32 </span>import Katip (Severity (..), ls)
+<span class="lineno">   33 </span>import System.IO (stdout)
+<span class="lineno">   34 </span>
+<span class="lineno">   35 </span>programInfo :: CUtils.ProgramInfo Config
+<span class="lineno">   36 </span><span class="decl"><span class="nottickedoff">programInfo = CUtils.programInfo &quot;seal — secure AI agent execution around the SealOp ISA&quot;</span>
+<span class="lineno">   37 </span><span class="spaces">  </span><span class="nottickedoff">pConfig defaultConfig</span></span>
+<span class="lineno">   38 </span>
+<span class="lineno">   39 </span>dispatch :: Config -&gt; IO ()
+<span class="lineno">   40 </span><span class="decl"><span class="nottickedoff">dispatch cfg =</span>
+<span class="lineno">   41 </span><span class="spaces">  </span><span class="nottickedoff">withSealLogger (view config_logLevel cfg) (Just &quot;seal.log&quot;) $ \logger -&gt; do</span>
+<span class="lineno">   42 </span><span class="spaces">    </span><span class="nottickedoff">setGlobalLogger logger</span>
+<span class="lineno">   43 </span><span class="spaces">    </span><span class="nottickedoff">limits &lt;- getResourceLimit ResourceOpenFiles</span>
+<span class="lineno">   44 </span><span class="spaces">    </span><span class="nottickedoff">logIO logger DebugS</span>
+<span class="lineno">   45 </span><span class="spaces">      </span><span class="nottickedoff">(ls (T.pack (&quot;open-file limit: &quot; &lt;&gt; show limits)))</span>
+<span class="lineno">   46 </span><span class="spaces">    </span><span class="nottickedoff">env &lt;- mkEnv logger cfg</span>
+<span class="lineno">   47 </span><span class="spaces">    </span><span class="nottickedoff">runApp env $ case _config_command cfg of</span>
+<span class="lineno">   48 </span><span class="spaces">      </span><span class="nottickedoff">CommandNoOp   -&gt; pure ()</span>
+<span class="lineno">   49 </span><span class="spaces">      </span><span class="nottickedoff">CommandTui autonomy -&gt; liftIO (Seal.Tui.runTui autonomy logger)</span>
+<span class="lineno">   50 </span><span class="spaces">      </span><span class="nottickedoff">CommandServe autonomy mStaticDir noEnrollToken -&gt; liftIO (Seal.Command.Serve.runServeMain autonomy mStaticDir noEnrollToken logger)</span>
+<span class="lineno">   51 </span><span class="spaces">      </span><span class="nottickedoff">CommandAccessControl action -&gt; do</span>
+<span class="lineno">   52 </span><span class="spaces">        </span><span class="nottickedoff">code &lt;- liftIO (Seal.Command.AccessControl.runAccessControl action)</span>
+<span class="lineno">   53 </span><span class="spaces">        </span><span class="nottickedoff">liftIO (exitWith code)</span>
+<span class="lineno">   54 </span><span class="spaces">      </span><span class="nottickedoff">CommandGenOpenApi -&gt; liftIO (BL.hPutStr stdout Seal.Gateway.OpenApi.encodeOpenApi)</span>
+<span class="lineno">   55 </span><span class="spaces">      </span><span class="nottickedoff">CommandAnalyze opts -&gt; do</span>
+<span class="lineno">   56 </span><span class="spaces">        </span><span class="nottickedoff">code &lt;- liftIO (Seal.Command.Analyze.runAnalyze opts)</span>
+<span class="lineno">   57 </span><span class="spaces">        </span><span class="nottickedoff">liftIO (exitWith code)</span></span>
+<span class="lineno">   58 </span>
+<span class="lineno">   59 </span>withDefaultArgs :: [String] -&gt; [String]
+<span class="lineno">   60 </span><span class="decl"><span class="istickedoff">withDefaultArgs [] = [&quot;--help&quot;]</span>
+<span class="lineno">   61 </span><span class="spaces"></span><span class="istickedoff">withDefaultArgs as = as</span></span>
+<span class="lineno">   62 </span>
+<span class="lineno">   63 </span>raisedOpenFileLimits :: ResourceLimits -&gt; Maybe ResourceLimits
+<span class="lineno">   64 </span><span class="decl"><span class="istickedoff">raisedOpenFileLimits limits</span>
+<span class="lineno">   65 </span><span class="spaces">  </span><span class="istickedoff">| softLimit limits == hardLimit limits = Nothing</span>
+<span class="lineno">   66 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Just limits { softLimit = hardLimit limits }</span></span>
+<span class="lineno">   67 </span>
+<span class="lineno">   68 </span>raiseFdLimit :: IO ()
+<span class="lineno">   69 </span><span class="decl"><span class="nottickedoff">raiseFdLimit = do</span>
+<span class="lineno">   70 </span><span class="spaces">  </span><span class="nottickedoff">limits &lt;- getResourceLimit ResourceOpenFiles</span>
+<span class="lineno">   71 </span><span class="spaces">  </span><span class="nottickedoff">case raisedOpenFileLimits limits of</span>
+<span class="lineno">   72 </span><span class="spaces">    </span><span class="nottickedoff">Nothing -&gt; pure ()</span>
+<span class="lineno">   73 </span><span class="spaces">    </span><span class="nottickedoff">Just raised -&gt;</span>
+<span class="lineno">   74 </span><span class="spaces">      </span><span class="nottickedoff">setResourceLimit ResourceOpenFiles raised</span>
+<span class="lineno">   75 </span><span class="spaces">        </span><span class="nottickedoff">`catch` \(_ :: IOException) -&gt; pure ()</span></span>
+<span class="lineno">   76 </span>
+<span class="lineno">   77 </span>appMain :: IO ()
+<span class="lineno">   78 </span><span class="decl"><span class="nottickedoff">appMain = do</span>
+<span class="lineno">   79 </span><span class="spaces">  </span><span class="nottickedoff">raiseFdLimit</span>
+<span class="lineno">   80 </span><span class="spaces">  </span><span class="nottickedoff">args &lt;- getArgs</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="nottickedoff">withArgs (withDefaultArgs (reorderGlobalArgs args)) (CUtils.runWithConfiguration programInfo dispatch)</span></span>
+<span class="lineno">   82 </span>
+<span class="lineno">   83 </span>reorderGlobalArgs :: [String] -&gt; [String]
+<span class="lineno">   84 </span><span class="decl"><span class="istickedoff">reorderGlobalArgs args =</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">case break isSubcommand args of</span>
+<span class="lineno">   86 </span><span class="spaces">    </span><span class="istickedoff">(_, []) -&gt; args</span>
+<span class="lineno">   87 </span><span class="spaces">    </span><span class="istickedoff">(pre, cmd : post) -&gt; pre ++ hoistGlobals post ++ [cmd] ++ stripGlobals post</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   89 </span><span class="spaces">    </span><span class="istickedoff">subcommands = [&quot;serve&quot;, &quot;tui&quot;, &quot;access-control&quot;, &quot;gen-openapi&quot;, &quot;analyze&quot;]</span>
+<span class="lineno">   90 </span><span class="spaces">    </span><span class="istickedoff">isSubcommand s = s `elem` subcommands</span>
+<span class="lineno">   91 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">   92 </span><span class="spaces">    </span><span class="istickedoff">globalOpts = [&quot;--log-level&quot;]</span>
+<span class="lineno">   93 </span><span class="spaces">    </span><span class="istickedoff">isGlobalOpt s = s `elem` globalOpts</span>
+<span class="lineno">   94 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">   95 </span><span class="spaces">    </span><span class="istickedoff">hoistGlobals = go []</span>
+<span class="lineno">   96 </span><span class="spaces">      </span><span class="istickedoff">where</span>
+<span class="lineno">   97 </span><span class="spaces">        </span><span class="istickedoff">go acc [] = reverse acc</span>
+<span class="lineno">   98 </span><span class="spaces">        </span><span class="istickedoff">go acc (f : v : rest) | isGlobalOpt f = go (v : f : acc) rest</span>
+<span class="lineno">   99 </span><span class="spaces">        </span><span class="istickedoff">go acc (_ : rest) = go acc rest</span>
+<span class="lineno">  100 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  101 </span><span class="spaces">    </span><span class="istickedoff">stripGlobals = go</span>
+<span class="lineno">  102 </span><span class="spaces">      </span><span class="istickedoff">where</span>
+<span class="lineno">  103 </span><span class="spaces">        </span><span class="istickedoff">go [] = []</span>
+<span class="lineno">  104 </span><span class="spaces">        </span><span class="istickedoff">go (f : _v : rest) | isGlobalOpt f = go rest</span>
+<span class="lineno">  105 </span><span class="spaces">        </span><span class="istickedoff">go (x : rest) = x : go rest</span></span>
+
+</pre>
+</body>
+</html>

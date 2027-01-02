@@ -1,0 +1,228 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Text.LineFile
+<span class="lineno">    3 </span>  ( LineWindow (..)
+<span class="lineno">    4 </span>  , maxReadChars
+<span class="lineno">    5 </span>  , windowLines
+<span class="lineno">    6 </span>  , readLineWindow
+<span class="lineno">    7 </span>  , readLineWindowFile
+<span class="lineno">    8 </span>  , renderWindow
+<span class="lineno">    9 </span>  , maxScanBytes
+<span class="lineno">   10 </span>  ) where
+<span class="lineno">   11 </span>
+<span class="lineno">   12 </span>import Control.Monad (when)
+<span class="lineno">   13 </span>import Data.ByteString qualified as BS
+<span class="lineno">   14 </span>import Data.IORef
+<span class="lineno">   15 </span>import Data.Text (Text)
+<span class="lineno">   16 </span>import Data.Text qualified as T
+<span class="lineno">   17 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   18 </span>import System.IO (Handle, IOMode (ReadMode), SeekMode (AbsoluteSeek), hSeek, withFile)
+<span class="lineno">   19 </span>
+<span class="lineno">   20 </span>import Seal.Core.Paging
+<span class="lineno">   21 </span>  (PageParams, Page (..), clamp, paginate, windowSize)
+<span class="lineno">   22 </span>import Seal.Security.Path (SafePath, getSafePath)
+<span class="lineno">   23 </span>
+<span class="lineno">   24 </span>data LineWindow = LineWindow
+<span class="lineno">   25 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">lwLines</span></span></span>     :: ![Text]
+<span class="lineno">   26 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">lwStart</span></span></span>     :: !Int
+<span class="lineno">   27 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">lwEnd</span></span></span>       :: !Int
+<span class="lineno">   28 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">lwTotal</span></span></span>     :: !Int
+<span class="lineno">   29 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">lwHasMore</span></span></span>   :: !Bool
+<span class="lineno">   30 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">lwTruncated</span></span></span> :: !Bool
+<span class="lineno">   31 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   32 </span>
+<span class="lineno">   33 </span>windowLines :: PageParams -&gt; Int -&gt; Maybe Int -&gt; [Text] -&gt; LineWindow
+<span class="lineno">   34 </span><span class="decl"><span class="istickedoff">windowLines params offset mLimit ls =</span>
+<span class="lineno">   35 </span><span class="spaces">  </span><span class="istickedoff">let Page items off total hasMore = paginate params offset mLimit ls</span>
+<span class="lineno">   36 </span><span class="spaces">  </span><span class="istickedoff">in LineWindow</span>
+<span class="lineno">   37 </span><span class="spaces">       </span><span class="istickedoff">{ lwLines     = items</span>
+<span class="lineno">   38 </span><span class="spaces">       </span><span class="istickedoff">, lwStart     = off</span>
+<span class="lineno">   39 </span><span class="spaces">       </span><span class="istickedoff">, lwEnd       = off + length items</span>
+<span class="lineno">   40 </span><span class="spaces">       </span><span class="istickedoff">, lwTotal     = total</span>
+<span class="lineno">   41 </span><span class="spaces">       </span><span class="istickedoff">, lwHasMore   = hasMore</span>
+<span class="lineno">   42 </span><span class="spaces">       </span><span class="istickedoff">, lwTruncated = False</span>
+<span class="lineno">   43 </span><span class="spaces">       </span><span class="istickedoff">}</span></span>
+<span class="lineno">   44 </span>
+<span class="lineno">   45 </span>maxReadChars :: Int
+<span class="lineno">   46 </span><span class="decl"><span class="istickedoff">maxReadChars = 100000</span></span>
+<span class="lineno">   47 </span>
+<span class="lineno">   48 </span>-- bound). Used by callers that do not have an operator-configured ceiling;
+<span class="lineno">   49 </span>-- 'FILE_READ' resolves the ceiling from the @[retrieval]@ config section (via
+<span class="lineno">   50 </span>-- 'Seal.Config.File.retrievalMaxScanBytes') and passes it in, so this default
+<span class="lineno">   51 </span>-- only applies to bare reuse (e.g. tests, future CRUD) that wants the same
+<span class="lineno">   52 </span>-- out-of-the-box bound.
+<span class="lineno">   53 </span>maxScanBytes :: Int
+<span class="lineno">   54 </span><span class="decl"><span class="istickedoff">maxScanBytes = 131072</span></span>
+<span class="lineno">   55 </span>
+<span class="lineno">   56 </span>readLineWindow :: PageParams -&gt; Int -&gt; Maybe Int -&gt; Int -&gt; SafePath -&gt; IO LineWindow
+<span class="lineno">   57 </span><span class="decl"><span class="istickedoff">readLineWindow params offset mLimit scanBytes safe =</span>
+<span class="lineno">   58 </span><span class="spaces">  </span><span class="istickedoff">readLineWindowFile params offset mLimit scanBytes (getSafePath safe)</span></span>
+<span class="lineno">   59 </span>
+<span class="lineno">   60 </span>readLineWindowFile :: PageParams -&gt; Int -&gt; Maybe Int -&gt; Int -&gt; FilePath -&gt; IO LineWindow
+<span class="lineno">   61 </span><span class="decl"><span class="istickedoff">readLineWindowFile params offset mLimit scanBytes path =</span>
+<span class="lineno">   62 </span><span class="spaces">  </span><span class="istickedoff">withFile path ReadMode $ \h -&gt; do</span>
+<span class="lineno">   63 </span><span class="spaces">    </span><span class="istickedoff">(total, truncated) &lt;- countLines h scanBytes</span>
+<span class="lineno">   64 </span><span class="spaces">    </span><span class="istickedoff">hSeek h AbsoluteSeek 0</span>
+<span class="lineno">   65 </span><span class="spaces">    </span><span class="istickedoff">let size  = windowSize params total mLimit</span>
+<span class="lineno">   66 </span><span class="spaces">        </span><span class="istickedoff">start = clamp 0 total offset</span>
+<span class="lineno">   67 </span><span class="spaces">    </span><span class="istickedoff">win &lt;- windowPass h start size scanBytes truncated</span>
+<span class="lineno">   68 </span><span class="spaces">    </span><span class="istickedoff">pure LineWindow</span>
+<span class="lineno">   69 </span><span class="spaces">      </span><span class="istickedoff">{ lwLines     = win</span>
+<span class="lineno">   70 </span><span class="spaces">      </span><span class="istickedoff">, lwStart     = start</span>
+<span class="lineno">   71 </span><span class="spaces">      </span><span class="istickedoff">, lwEnd       = start + length win</span>
+<span class="lineno">   72 </span><span class="spaces">      </span><span class="istickedoff">, lwTotal     = total</span>
+<span class="lineno">   73 </span><span class="spaces">      </span><span class="istickedoff">, lwHasMore   = start + length win &lt; total || truncated</span>
+<span class="lineno">   74 </span><span class="spaces">      </span><span class="istickedoff">, lwTruncated = truncated</span>
+<span class="lineno">   75 </span><span class="spaces">      </span><span class="istickedoff">}</span></span>
+<span class="lineno">   76 </span>
+<span class="lineno">   77 </span>countLines :: Handle -&gt; Int -&gt; IO (Int, Bool)
+<span class="lineno">   78 </span><span class="decl"><span class="istickedoff">countLines h scanBytes = do</span>
+<span class="lineno">   79 </span><span class="spaces">  </span><span class="istickedoff">bytesRef &lt;- newIORef (0 :: Int)</span>
+<span class="lineno">   80 </span><span class="spaces">  </span><span class="istickedoff">countRef &lt;- newIORef (0 :: Int)</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">resRef   &lt;- newIORef BS.empty</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">let go = do</span>
+<span class="lineno">   83 </span><span class="spaces">        </span><span class="istickedoff">bytes &lt;- readIORef bytesRef</span>
+<span class="lineno">   84 </span><span class="spaces">        </span><span class="istickedoff">if <span class="tickonlyfalse">bytes &gt;= scanBytes</span></span>
+<span class="lineno">   85 </span><span class="spaces">          </span><span class="istickedoff">then <span class="nottickedoff">pure True</span></span>
+<span class="lineno">   86 </span><span class="spaces">          </span><span class="istickedoff">else do</span>
+<span class="lineno">   87 </span><span class="spaces">            </span><span class="istickedoff">chunk &lt;- BS.hGet h 4096</span>
+<span class="lineno">   88 </span><span class="spaces">            </span><span class="istickedoff">if BS.null chunk</span>
+<span class="lineno">   89 </span><span class="spaces">              </span><span class="istickedoff">then do</span>
+<span class="lineno">   90 </span><span class="spaces">                </span><span class="istickedoff">res &lt;- readIORef resRef</span>
+<span class="lineno">   91 </span><span class="spaces">                </span><span class="istickedoff">if BS.null res</span>
+<span class="lineno">   92 </span><span class="spaces">                  </span><span class="istickedoff">then pure False</span>
+<span class="lineno">   93 </span><span class="spaces">                  </span><span class="istickedoff">else do modifyIORef' countRef (+ 1); pure False</span>
+<span class="lineno">   94 </span><span class="spaces">              </span><span class="istickedoff">else do</span>
+<span class="lineno">   95 </span><span class="spaces">                </span><span class="istickedoff">let remaining = scanBytes - bytes</span>
+<span class="lineno">   96 </span><span class="spaces">                    </span><span class="istickedoff">chunk'    = if BS.length chunk &lt;= remaining</span>
+<span class="lineno">   97 </span><span class="spaces">                                  </span><span class="istickedoff">then chunk</span>
+<span class="lineno">   98 </span><span class="spaces">                                  </span><span class="istickedoff">else BS.take remaining chunk</span>
+<span class="lineno">   99 </span><span class="spaces">                    </span><span class="istickedoff">clipped   = BS.length chunk' &lt; BS.length chunk</span>
+<span class="lineno">  100 </span><span class="spaces">                </span><span class="istickedoff">modifyIORef' bytesRef (+ BS.length chunk')</span>
+<span class="lineno">  101 </span><span class="spaces">                </span><span class="istickedoff">res0 &lt;- readIORef resRef</span>
+<span class="lineno">  102 </span><span class="spaces">                </span><span class="istickedoff">let (ls, newRes) = splitLines (res0 &lt;&gt; chunk')</span>
+<span class="lineno">  103 </span><span class="spaces">                </span><span class="istickedoff">writeIORef resRef newRes</span>
+<span class="lineno">  104 </span><span class="spaces">                </span><span class="istickedoff">modifyIORef' countRef (+ length ls)</span>
+<span class="lineno">  105 </span><span class="spaces">                </span><span class="istickedoff">if clipped</span>
+<span class="lineno">  106 </span><span class="spaces">                  </span><span class="istickedoff">then pure True</span>
+<span class="lineno">  107 </span><span class="spaces">                  </span><span class="istickedoff">else go</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">truncated &lt;- go</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">count &lt;- readIORef countRef</span>
+<span class="lineno">  110 </span><span class="spaces">  </span><span class="istickedoff">pure (count, truncated)</span></span>
+<span class="lineno">  111 </span>
+<span class="lineno">  112 </span>windowPass :: Handle -&gt; Int -&gt; Int -&gt; Int -&gt; Bool -&gt; IO [Text]
+<span class="lineno">  113 </span><span class="decl"><span class="istickedoff">windowPass h start size scanBytes truncated</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">size &lt;= 0</span> = <span class="nottickedoff">pure []</span></span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">  116 </span><span class="spaces">      </span><span class="istickedoff">bytesRef    &lt;- newIORef (0 :: Int)</span>
+<span class="lineno">  117 </span><span class="spaces">      </span><span class="istickedoff">curRef      &lt;- newIORef BS.empty</span>
+<span class="lineno">  118 </span><span class="spaces">      </span><span class="istickedoff">skippedRef  &lt;- newIORef (0 :: Int)</span>
+<span class="lineno">  119 </span><span class="spaces">      </span><span class="istickedoff">takenRef    &lt;- newIORef (0 :: Int)</span>
+<span class="lineno">  120 </span><span class="spaces">      </span><span class="istickedoff">winRef      &lt;- newIORef ([] :: [Text])</span>
+<span class="lineno">  121 </span><span class="spaces">      </span><span class="istickedoff">let stop = do taken &lt;- readIORef takenRef; pure (taken &gt;= size)</span>
+<span class="lineno">  122 </span><span class="spaces">          </span><span class="istickedoff">processChunk chunk = do</span>
+<span class="lineno">  123 </span><span class="spaces">            </span><span class="istickedoff">cur0 &lt;- readIORef curRef</span>
+<span class="lineno">  124 </span><span class="spaces">            </span><span class="istickedoff">let (completeLines, residual) = splitLines (cur0 &lt;&gt; chunk)</span>
+<span class="lineno">  125 </span><span class="spaces">            </span><span class="istickedoff">writeIORef curRef residual</span>
+<span class="lineno">  126 </span><span class="spaces">            </span><span class="istickedoff">mapM_ emitLine completeLines</span>
+<span class="lineno">  127 </span><span class="spaces">          </span><span class="istickedoff">emitLine lbs = do</span>
+<span class="lineno">  128 </span><span class="spaces">            </span><span class="istickedoff">skipped &lt;- readIORef skippedRef</span>
+<span class="lineno">  129 </span><span class="spaces">            </span><span class="istickedoff">taken   &lt;- readIORef takenRef</span>
+<span class="lineno">  130 </span><span class="spaces">            </span><span class="istickedoff">if skipped &lt; start</span>
+<span class="lineno">  131 </span><span class="spaces">              </span><span class="istickedoff">then modifyIORef' skippedRef (+ 1)</span>
+<span class="lineno">  132 </span><span class="spaces">              </span><span class="istickedoff">else if taken &lt; size</span>
+<span class="lineno">  133 </span><span class="spaces">                     </span><span class="istickedoff">then do modifyIORef' winRef (TE.decodeUtf8Lenient lbs :)</span>
+<span class="lineno">  134 </span><span class="spaces">                             </span><span class="istickedoff">modifyIORef' takenRef (+ 1)</span>
+<span class="lineno">  135 </span><span class="spaces">                     </span><span class="istickedoff">else modifyIORef' skippedRef (+ 1)</span>
+<span class="lineno">  136 </span><span class="spaces">          </span><span class="istickedoff">go = do</span>
+<span class="lineno">  137 </span><span class="spaces">            </span><span class="istickedoff">done &lt;- stop</span>
+<span class="lineno">  138 </span><span class="spaces">            </span><span class="istickedoff">if done</span>
+<span class="lineno">  139 </span><span class="spaces">              </span><span class="istickedoff">then pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  140 </span><span class="spaces">              </span><span class="istickedoff">else do</span>
+<span class="lineno">  141 </span><span class="spaces">                </span><span class="istickedoff">bytes &lt;- readIORef bytesRef</span>
+<span class="lineno">  142 </span><span class="spaces">                </span><span class="istickedoff">if bytes &gt;= scanBytes</span>
+<span class="lineno">  143 </span><span class="spaces">                  </span><span class="istickedoff">then pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  144 </span><span class="spaces">                  </span><span class="istickedoff">else do</span>
+<span class="lineno">  145 </span><span class="spaces">                    </span><span class="istickedoff">chunk &lt;- BS.hGet h 4096</span>
+<span class="lineno">  146 </span><span class="spaces">                    </span><span class="istickedoff">if BS.null chunk</span>
+<span class="lineno">  147 </span><span class="spaces">                      </span><span class="istickedoff">then pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  148 </span><span class="spaces">                      </span><span class="istickedoff">else do</span>
+<span class="lineno">  149 </span><span class="spaces">                        </span><span class="istickedoff">let remaining = scanBytes - bytes</span>
+<span class="lineno">  150 </span><span class="spaces">                            </span><span class="istickedoff">chunk'    = if BS.length chunk &lt;= remaining</span>
+<span class="lineno">  151 </span><span class="spaces">                                          </span><span class="istickedoff">then chunk</span>
+<span class="lineno">  152 </span><span class="spaces">                                          </span><span class="istickedoff">else BS.take remaining chunk</span>
+<span class="lineno">  153 </span><span class="spaces">                        </span><span class="istickedoff">modifyIORef' bytesRef (+ BS.length chunk')</span>
+<span class="lineno">  154 </span><span class="spaces">                        </span><span class="istickedoff">processChunk chunk'</span>
+<span class="lineno">  155 </span><span class="spaces">                        </span><span class="istickedoff">go</span>
+<span class="lineno">  156 </span><span class="spaces">      </span><span class="istickedoff">go</span>
+<span class="lineno">  157 </span><span class="spaces">      </span><span class="istickedoff">cur     &lt;- readIORef curRef</span>
+<span class="lineno">  158 </span><span class="spaces">      </span><span class="istickedoff">taken   &lt;- readIORef takenRef</span>
+<span class="lineno">  159 </span><span class="spaces">      </span><span class="istickedoff">skipped &lt;- readIORef skippedRef</span>
+<span class="lineno">  160 </span><span class="spaces">      </span><span class="istickedoff">when (not truncated &amp;&amp; taken &lt; size &amp;&amp; not (BS.null cur) &amp;&amp; skipped &gt;= start)</span>
+<span class="lineno">  161 </span><span class="spaces">        </span><span class="istickedoff">(modifyIORef' winRef (TE.decodeUtf8Lenient cur :))</span>
+<span class="lineno">  162 </span><span class="spaces">      </span><span class="istickedoff">reverse &lt;$&gt; readIORef winRef</span></span>
+<span class="lineno">  163 </span>
+<span class="lineno">  164 </span>splitLines :: BS.ByteString -&gt; ([BS.ByteString], BS.ByteString)
+<span class="lineno">  165 </span><span class="decl"><span class="istickedoff">splitLines s</span>
+<span class="lineno">  166 </span><span class="spaces">  </span><span class="istickedoff">| BS.null s = ([], BS.empty)</span>
+<span class="lineno">  167 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  168 </span><span class="spaces">      </span><span class="istickedoff">case BS.elemIndex 0x0A s of</span>
+<span class="lineno">  169 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; ([], s)</span>
+<span class="lineno">  170 </span><span class="spaces">        </span><span class="istickedoff">Just i  -&gt;</span>
+<span class="lineno">  171 </span><span class="spaces">          </span><span class="istickedoff">let line = BS.take i s</span>
+<span class="lineno">  172 </span><span class="spaces">              </span><span class="istickedoff">rest = BS.drop (i + 1) s</span>
+<span class="lineno">  173 </span><span class="spaces">              </span><span class="istickedoff">(ls, residual) = splitLines rest</span>
+<span class="lineno">  174 </span><span class="spaces">          </span><span class="istickedoff">in (line : ls, residual)</span></span>
+<span class="lineno">  175 </span>
+<span class="lineno">  176 </span>renderWindow :: LineWindow -&gt; Text
+<span class="lineno">  177 </span><span class="decl"><span class="istickedoff">renderWindow lw =</span>
+<span class="lineno">  178 </span><span class="spaces">  </span><span class="istickedoff">let body   = T.intercalate &quot;\n&quot; (lwLines lw)</span>
+<span class="lineno">  179 </span><span class="spaces">      </span><span class="istickedoff">footer = renderFooter lw</span>
+<span class="lineno">  180 </span><span class="spaces">  </span><span class="istickedoff">in if T.null body then footer else body &lt;&gt; &quot;\n\n&quot; &lt;&gt; footer</span></span>
+<span class="lineno">  181 </span>
+<span class="lineno">  182 </span>renderFooter :: LineWindow -&gt; Text
+<span class="lineno">  183 </span><span class="decl"><span class="istickedoff">renderFooter lw =</span>
+<span class="lineno">  184 </span><span class="spaces">  </span><span class="istickedoff">let n     = lwTotal lw</span>
+<span class="lineno">  185 </span><span class="spaces">      </span><span class="istickedoff">s     = lwStart lw</span>
+<span class="lineno">  186 </span><span class="spaces">      </span><span class="istickedoff">e     = lwEnd lw</span>
+<span class="lineno">  187 </span><span class="spaces">      </span><span class="istickedoff">trunc = lwTruncated lw</span>
+<span class="lineno">  188 </span><span class="spaces">  </span><span class="istickedoff">in</span>
+<span class="lineno">  189 </span><span class="spaces">    </span><span class="istickedoff">if n == 0 &amp;&amp; trunc</span>
+<span class="lineno">  190 </span><span class="spaces">      </span><span class="istickedoff">then &quot;[no line break within the scan limit; file may be a single long line or non-line-oriented]&quot;</span>
+<span class="lineno">  191 </span><span class="spaces">    </span><span class="istickedoff">else if n == 0</span>
+<span class="lineno">  192 </span><span class="spaces">      </span><span class="istickedoff">then &quot;[empty file (0 lines)]&quot;</span>
+<span class="lineno">  193 </span><span class="spaces">    </span><span class="istickedoff">else if s == e</span>
+<span class="lineno">  194 </span><span class="spaces">      </span><span class="istickedoff">then if trunc</span>
+<span class="lineno">  195 </span><span class="spaces">             </span><span class="istickedoff">then &quot;[offset &quot; &lt;&gt; tshow s &lt;&gt; &quot; reached the scan limit (&quot; &lt;&gt; tshow n &lt;&gt; &quot;+ lines counted so far); read with offset=0 to restart]&quot;</span>
+<span class="lineno">  196 </span><span class="spaces">             </span><span class="istickedoff">else &quot;[offset &quot; &lt;&gt; tshow s &lt;&gt; &quot; is past end of file (&quot; &lt;&gt; tshow n &lt;&gt; &quot; lines); read with offset=0 to start over]&quot;</span>
+<span class="lineno">  197 </span><span class="spaces">    </span><span class="istickedoff">else if trunc</span>
+<span class="lineno">  198 </span><span class="spaces">      </span><span class="istickedoff">then &quot;[lines &quot; &lt;&gt; tshow (s + 1) &lt;&gt; &quot;-&quot; &lt;&gt; tshow e &lt;&gt; &quot; of &gt;=&quot; &lt;&gt; tshow n &lt;&gt; &quot; (file exceeds scan limit; more may exist) - read with offset=&quot; &lt;&gt; tshow e &lt;&gt; &quot; for the next window]&quot;</span>
+<span class="lineno">  199 </span><span class="spaces">    </span><span class="istickedoff">else if e &lt; n</span>
+<span class="lineno">  200 </span><span class="spaces">      </span><span class="istickedoff">then &quot;[lines &quot; &lt;&gt; tshow (s + 1) &lt;&gt; &quot;-&quot; &lt;&gt; tshow e &lt;&gt; &quot; of &quot; &lt;&gt; tshow n &lt;&gt; &quot;; &quot; &lt;&gt; tshow (n - e) &lt;&gt; &quot; more - read with offset=&quot; &lt;&gt; tshow e &lt;&gt; &quot; for the next window]&quot;</span>
+<span class="lineno">  201 </span><span class="spaces">    </span><span class="istickedoff">else</span>
+<span class="lineno">  202 </span><span class="spaces">      </span><span class="istickedoff">&quot;[lines &quot; &lt;&gt; tshow (s + 1) &lt;&gt; &quot;-&quot; &lt;&gt; tshow e &lt;&gt; &quot; of &quot; &lt;&gt; tshow n &lt;&gt; &quot; (end of file)]&quot;</span></span>
+<span class="lineno">  203 </span>
+<span class="lineno">  204 </span>tshow :: Int -&gt; Text
+<span class="lineno">  205 </span><span class="decl"><span class="istickedoff">tshow = T.pack . show</span></span>
+
+</pre>
+</body>
+</html>

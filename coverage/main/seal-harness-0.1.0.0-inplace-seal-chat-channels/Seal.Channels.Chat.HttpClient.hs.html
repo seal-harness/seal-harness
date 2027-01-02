@@ -1,0 +1,505 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Channels.Chat.HttpClient
+<span class="lineno">    3 </span>  (
+<span class="lineno">    4 </span>    httpSend
+<span class="lineno">    5 </span>  , httpSendWithAttachments
+<span class="lineno">    6 </span>  , sendBodyJson
+<span class="lineno">    7 </span>  , sendBodyJsonWithAttachments
+<span class="lineno">    8 </span>  , httpUploadAttachment
+<span class="lineno">    9 </span>  , encodeContentType
+<span class="lineno">   10 </span>  , AttachmentLimitsWire (..)
+<span class="lineno">   11 </span>  , httpGetAttachmentLimits
+<span class="lineno">   12 </span>  , SendResult (..)
+<span class="lineno">   13 </span>  , parseSendResult
+<span class="lineno">   14 </span>  , httpGetTabs
+<span class="lineno">   15 </span>  , TabJson (..)
+<span class="lineno">   16 </span>  , ListsJson (..)
+<span class="lineno">   17 </span>  , httpGetSessions
+<span class="lineno">   18 </span>  , httpNewSession
+<span class="lineno">   19 </span>  , httpRebindNew
+<span class="lineno">   20 </span>  , NewSessionResult (..)
+<span class="lineno">   21 </span>  , parseNewSessionResult
+<span class="lineno">   22 </span>  , rebindBody
+<span class="lineno">   23 </span>  , mintBody
+<span class="lineno">   24 </span>  , httpSetupRepo
+<span class="lineno">   25 </span>  , setupRepoBody
+<span class="lineno">   26 </span>  , httpGetRepos
+<span class="lineno">   27 </span>  , httpGetTranscript
+<span class="lineno">   28 </span>  , httpGetLists
+<span class="lineno">   29 </span>  , httpGetCommands
+<span class="lineno">   30 </span>  , CommandJson (..)
+<span class="lineno">   31 </span>  , httpAnswerQuestion
+<span class="lineno">   32 </span>  , answerBodyJson
+<span class="lineno">   33 </span>  , httpGetQuestions
+<span class="lineno">   34 </span>  , PendingQuestionJson (..)
+<span class="lineno">   35 </span>  , parseJsonBody
+<span class="lineno">   36 </span>  , parseErrorBody
+<span class="lineno">   37 </span>  ) where
+<span class="lineno">   38 </span>
+<span class="lineno">   39 </span>import Control.Exception (handle, try)
+<span class="lineno">   40 </span>import Data.Aeson (Value, (.=))
+<span class="lineno">   41 </span>import Data.Aeson qualified as A
+<span class="lineno">   42 </span>import Data.Aeson.Key qualified as Key
+<span class="lineno">   43 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   44 </span>import Data.ByteString.Lazy qualified as BL
+<span class="lineno">   45 </span>import Data.ByteString qualified as BS
+<span class="lineno">   46 </span>import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
+<span class="lineno">   47 </span>import Data.Text (Text)
+<span class="lineno">   48 </span>import Data.Text qualified as T
+<span class="lineno">   49 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   50 </span>import Network.HTTP.Client
+<span class="lineno">   51 </span>  (Manager, Request (..), Response, HttpException, httpLbs,
+<span class="lineno">   52 </span>   parseRequest, RequestBody (..), responseBody, responseStatus)
+<span class="lineno">   53 </span>import Network.HTTP.Types (Method, statusCode, methodPost, methodGet)
+<span class="lineno">   54 </span>import Network.HTTP.Types.URI (urlEncode)
+<span class="lineno">   55 </span>import Seal.Channels.Chat.Types (PendingAskKind (..), pendingAskKindFromText)
+<span class="lineno">   56 </span>import Seal.Gateway.Types.ChannelKind (channelKindToText)
+<span class="lineno">   57 </span>import Seal.Gateway.Types.Core (SessionId, sessionIdText)
+<span class="lineno">   58 </span>import Seal.Gateway.Types.MessageSource
+<span class="lineno">   59 </span>  (MessageSource (..), conversationIdText, userIdText)
+<span class="lineno">   60 </span>
+<span class="lineno">   61 </span>data SendResult = SendResult
+<span class="lineno">   62 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">srKind</span></span></span>      :: Text
+<span class="lineno">   63 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">srResponse</span></span></span>  :: Text
+<span class="lineno">   64 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">srSessionId</span></span></span> :: Maybe Text
+<span class="lineno">   65 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">srError</span></span></span>     :: Maybe Text
+<span class="lineno">   66 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   67 </span>
+<span class="lineno">   68 </span>parseSendResult :: BL.ByteString -&gt; Either Text SendResult
+<span class="lineno">   69 </span><span class="decl"><span class="istickedoff">parseSendResult body =</span>
+<span class="lineno">   70 </span><span class="spaces">  </span><span class="istickedoff">case A.decode body :: Maybe Value of</span>
+<span class="lineno">   71 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; Left &quot;failed to parse send response JSON&quot;</span>
+<span class="lineno">   72 </span><span class="spaces">    </span><span class="istickedoff">Just (A.Object o) -&gt;</span>
+<span class="lineno">   73 </span><span class="spaces">      </span><span class="istickedoff">Right SendResult</span>
+<span class="lineno">   74 </span><span class="spaces">        </span><span class="istickedoff">{ srKind = fromMaybe &quot;&quot; (asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;kind&quot;) o)</span>
+<span class="lineno">   75 </span><span class="spaces">        </span><span class="istickedoff">, srResponse = fromMaybe &quot;&quot; (asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;response&quot;) o)</span>
+<span class="lineno">   76 </span><span class="spaces">        </span><span class="istickedoff">, srSessionId = asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;session_id&quot;) o</span>
+<span class="lineno">   77 </span><span class="spaces">        </span><span class="istickedoff">, srError = asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;error&quot;) o</span>
+<span class="lineno">   78 </span><span class="spaces">        </span><span class="istickedoff">}</span>
+<span class="lineno">   79 </span><span class="spaces">    </span><span class="istickedoff">Just _ -&gt; <span class="nottickedoff">Left &quot;send response is not a JSON object&quot;</span></span></span>
+<span class="lineno">   80 </span>
+<span class="lineno">   81 </span>data TabJson = TabJson
+<span class="lineno">   82 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">tjIndex</span></span></span>     :: Int
+<span class="lineno">   83 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tjSessionId</span></span></span> :: Maybe Text
+<span class="lineno">   84 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tjKind</span></span></span>      :: Text
+<span class="lineno">   85 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tjLabel</span></span></span>     :: Maybe Text
+<span class="lineno">   86 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tjStatus</span></span></span>    :: Maybe Text
+<span class="lineno">   87 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   88 </span>
+<span class="lineno">   89 </span>data ListsJson = ListsJson
+<span class="lineno">   90 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">ljTabs</span></span></span>               :: [TabJson]
+<span class="lineno">   91 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ljTabSessions</span></span></span>        :: [Value]
+<span class="lineno">   92 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ljThinkingSessionIds</span></span></span> :: [Text]
+<span class="lineno">   93 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   94 </span>
+<span class="lineno">   95 </span>httpSend
+<span class="lineno">   96 </span>  :: Manager -&gt; Text -&gt; SessionId -&gt; Maybe MessageSource -&gt; Text
+<span class="lineno">   97 </span>  -&gt; IO (Either Text SendResult)
+<span class="lineno">   98 </span><span class="decl"><span class="nottickedoff">httpSend = httpSendWithAttachments []</span></span>
+<span class="lineno">   99 </span>
+<span class="lineno">  100 </span>httpSendWithAttachments
+<span class="lineno">  101 </span>  :: [Text] -&gt; Manager -&gt; Text -&gt; SessionId -&gt; Maybe MessageSource -&gt; Text
+<span class="lineno">  102 </span>  -&gt; IO (Either Text SendResult)
+<span class="lineno">  103 </span><span class="decl"><span class="nottickedoff">httpSendWithAttachments ids mgr apiBase sid mSrc message = do</span>
+<span class="lineno">  104 </span><span class="spaces">  </span><span class="nottickedoff">let url = T.unpack apiBase &lt;&gt; &quot;/sessions/&quot; &lt;&gt; T.unpack (sessionIdText sid) &lt;&gt; &quot;/send&quot;</span>
+<span class="lineno">  105 </span><span class="spaces">  </span><span class="nottickedoff">doRequest mgr url methodPost (Just (sendBodyJsonWithAttachments mSrc message ids)) &gt;&gt;= \case</span>
+<span class="lineno">  106 </span><span class="spaces">    </span><span class="nottickedoff">Left e -&gt; pure (Left e)</span>
+<span class="lineno">  107 </span><span class="spaces">    </span><span class="nottickedoff">Right body -&gt; pure (parseSendResult body)</span></span>
+<span class="lineno">  108 </span>
+<span class="lineno">  109 </span>sendBodyJson :: Maybe MessageSource -&gt; Text -&gt; Value
+<span class="lineno">  110 </span><span class="decl"><span class="istickedoff">sendBodyJson mSrc message = A.object $</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;message&quot; .= message ]</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; case mSrc of</span>
+<span class="lineno">  113 </span><span class="spaces">       </span><span class="istickedoff">Nothing -&gt; []</span>
+<span class="lineno">  114 </span><span class="spaces">       </span><span class="istickedoff">Just ms -&gt;</span>
+<span class="lineno">  115 </span><span class="spaces">         </span><span class="istickedoff">[ &quot;channel&quot; .= channelKindToText (msChannelKind ms) ]</span>
+<span class="lineno">  116 </span><span class="spaces">         </span><span class="istickedoff">&lt;&gt; maybe [] (\u -&gt; [&quot;userId&quot; .= userIdText u]) (msUserId ms)</span>
+<span class="lineno">  117 </span><span class="spaces">         </span><span class="istickedoff">&lt;&gt; [ &quot;conversationId&quot; .= conversationIdText (msConversationId ms) ]</span></span>
+<span class="lineno">  118 </span>
+<span class="lineno">  119 </span>sendBodyJsonWithAttachments :: Maybe MessageSource -&gt; Text -&gt; [Text] -&gt; Value
+<span class="lineno">  120 </span><span class="decl"><span class="nottickedoff">sendBodyJsonWithAttachments mSrc message ids =</span>
+<span class="lineno">  121 </span><span class="spaces">  </span><span class="nottickedoff">case (sendBodyJson mSrc message, ids) of</span>
+<span class="lineno">  122 </span><span class="spaces">    </span><span class="nottickedoff">(A.Object o, (_:_)) -&gt; A.Object (KeyMap.insert (Key.fromText &quot;attachments&quot;)</span>
+<span class="lineno">  123 </span><span class="spaces">                                      </span><span class="nottickedoff">(A.toJSON ids) o)</span>
+<span class="lineno">  124 </span><span class="spaces">    </span><span class="nottickedoff">(v, _) -&gt; v</span></span>
+<span class="lineno">  125 </span>
+<span class="lineno">  126 </span>httpUploadAttachment
+<span class="lineno">  127 </span>  :: Manager -&gt; Text -&gt; SessionId -&gt; Text -&gt; Text -&gt; BS.ByteString
+<span class="lineno">  128 </span>  -&gt; IO (Either Text Text)
+<span class="lineno">  129 </span><span class="decl"><span class="nottickedoff">httpUploadAttachment mgr apiBase sid name uploadId bytes =</span>
+<span class="lineno">  130 </span><span class="spaces">  </span><span class="nottickedoff">handle (\e -&gt; pure (Left (&quot;upload failed: &quot; &lt;&gt; T.pack (show (e :: HttpException))))) $ do</span>
+<span class="lineno">  131 </span><span class="spaces">    </span><span class="nottickedoff">let url = T.unpack apiBase &lt;&gt; &quot;/sessions/&quot; &lt;&gt; T.unpack (sessionIdText sid)</span>
+<span class="lineno">  132 </span><span class="spaces">              </span><span class="nottickedoff">&lt;&gt; &quot;/attachments?name=&quot; &lt;&gt; T.unpack (TE.decodeUtf8 (urlEncode True (TE.encodeUtf8 name)))</span>
+<span class="lineno">  133 </span><span class="spaces">              </span><span class="nottickedoff">&lt;&gt; &quot;&amp;uploadId=&quot; &lt;&gt; T.unpack (TE.decodeUtf8 (urlEncode True (TE.encodeUtf8 uploadId)))</span>
+<span class="lineno">  134 </span><span class="spaces">    </span><span class="nottickedoff">eReq &lt;- try (parseRequest url) :: IO (Either HttpException Request)</span>
+<span class="lineno">  135 </span><span class="spaces">    </span><span class="nottickedoff">case eReq of</span>
+<span class="lineno">  136 </span><span class="spaces">      </span><span class="nottickedoff">Left _ -&gt; pure (Left &quot;invalid upload URL&quot;)</span>
+<span class="lineno">  137 </span><span class="spaces">      </span><span class="nottickedoff">Right req0 -&gt; do</span>
+<span class="lineno">  138 </span><span class="spaces">        </span><span class="nottickedoff">let req = req0</span>
+<span class="lineno">  139 </span><span class="spaces">              </span><span class="nottickedoff">{ method = methodPost</span>
+<span class="lineno">  140 </span><span class="spaces">              </span><span class="nottickedoff">, requestBody = RequestBodyBS bytes</span>
+<span class="lineno">  141 </span><span class="spaces">              </span><span class="nottickedoff">, requestHeaders = [(&quot;content-type&quot;, TE.encodeUtf8 (encodeContentType name))]</span>
+<span class="lineno">  142 </span><span class="spaces">              </span><span class="nottickedoff">}</span>
+<span class="lineno">  143 </span><span class="spaces">        </span><span class="nottickedoff">eResp &lt;- try (httpLbs req mgr) :: IO (Either HttpException (Response BL.ByteString))</span>
+<span class="lineno">  144 </span><span class="spaces">        </span><span class="nottickedoff">case eResp of</span>
+<span class="lineno">  145 </span><span class="spaces">          </span><span class="nottickedoff">Left _ -&gt; pure (Left &quot;upload request failed&quot;)</span>
+<span class="lineno">  146 </span><span class="spaces">          </span><span class="nottickedoff">Right resp</span>
+<span class="lineno">  147 </span><span class="spaces">            </span><span class="nottickedoff">| statusCode (responseStatus resp) &gt;= 200</span>
+<span class="lineno">  148 </span><span class="spaces">            </span><span class="nottickedoff">, statusCode (responseStatus resp) &lt;= 299 -&gt;</span>
+<span class="lineno">  149 </span><span class="spaces">                </span><span class="nottickedoff">pure (attachmentIdFrom (responseBody resp))</span>
+<span class="lineno">  150 </span><span class="spaces">            </span><span class="nottickedoff">| otherwise -&gt; pure (Left (parseErrorBody (statusCode (responseStatus resp))</span>
+<span class="lineno">  151 </span><span class="spaces">                                                      </span><span class="nottickedoff">(responseBody resp)))</span></span>
+<span class="lineno">  152 </span>
+<span class="lineno">  153 </span>encodeContentType :: Text -&gt; Text
+<span class="lineno">  154 </span><span class="decl"><span class="nottickedoff">encodeContentType declared =</span>
+<span class="lineno">  155 </span><span class="spaces">  </span><span class="nottickedoff">let base = T.toLower (T.strip (T.takeWhile (/= ';') declared))</span>
+<span class="lineno">  156 </span><span class="spaces">      </span><span class="nottickedoff">ok c = (c &gt;= 'a' &amp;&amp; c &lt;= 'z') || (c &gt;= '0' &amp;&amp; c &lt;= '9') || c `elem` (&quot;.+-/&quot; :: String)</span>
+<span class="lineno">  157 </span><span class="spaces">      </span><span class="nottickedoff">cleaned = T.take 100 (T.filter ok base)</span>
+<span class="lineno">  158 </span><span class="spaces">  </span><span class="nottickedoff">in case T.splitOn &quot;/&quot; cleaned of</span>
+<span class="lineno">  159 </span><span class="spaces">       </span><span class="nottickedoff">[ty, sub] | not (T.null ty), not (T.null sub) -&gt; cleaned</span>
+<span class="lineno">  160 </span><span class="spaces">       </span><span class="nottickedoff">_ -&gt; &quot;application/octet-stream&quot;</span></span>
+<span class="lineno">  161 </span>
+<span class="lineno">  162 </span>attachmentIdFrom :: BL.ByteString -&gt; Either Text Text
+<span class="lineno">  163 </span><span class="decl"><span class="nottickedoff">attachmentIdFrom body = case A.decode body :: Maybe Value of</span>
+<span class="lineno">  164 </span><span class="spaces">  </span><span class="nottickedoff">Just (A.Object o) -&gt; case asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;attachmentId&quot;) o of</span>
+<span class="lineno">  165 </span><span class="spaces">    </span><span class="nottickedoff">Just aid | not (T.null aid) -&gt; Right aid</span>
+<span class="lineno">  166 </span><span class="spaces">    </span><span class="nottickedoff">_ -&gt; Left &quot;upload response has no attachmentId&quot;</span>
+<span class="lineno">  167 </span><span class="spaces">  </span><span class="nottickedoff">_ -&gt; Left &quot;upload response is not a JSON object&quot;</span></span>
+<span class="lineno">  168 </span>
+<span class="lineno">  169 </span>data AttachmentLimitsWire = AttachmentLimitsWire
+<span class="lineno">  170 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">alwMaxFileMb</span></span></span>             :: !Int
+<span class="lineno">  171 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">alwMaxFilesPerMessage</span></span></span>    :: !Int
+<span class="lineno">  172 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">alwMaxUnsentMbPerSession</span></span></span> :: !Int
+<span class="lineno">  173 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  174 </span>
+<span class="lineno">  175 </span>httpGetAttachmentLimits :: Manager -&gt; Text -&gt; IO (Either Text AttachmentLimitsWire)
+<span class="lineno">  176 </span><span class="decl"><span class="nottickedoff">httpGetAttachmentLimits mgr apiBase = do</span>
+<span class="lineno">  177 </span><span class="spaces">  </span><span class="nottickedoff">let url = T.unpack apiBase &lt;&gt; &quot;/settings/attachments&quot;</span>
+<span class="lineno">  178 </span><span class="spaces">  </span><span class="nottickedoff">doRequest mgr url methodGet Nothing &gt;&gt;= \case</span>
+<span class="lineno">  179 </span><span class="spaces">    </span><span class="nottickedoff">Left e -&gt; pure (Left e)</span>
+<span class="lineno">  180 </span><span class="spaces">    </span><span class="nottickedoff">Right body -&gt; pure (parseAttachmentLimits body)</span></span>
+<span class="lineno">  181 </span>
+<span class="lineno">  182 </span>parseAttachmentLimits :: BL.ByteString -&gt; Either Text AttachmentLimitsWire
+<span class="lineno">  183 </span><span class="decl"><span class="nottickedoff">parseAttachmentLimits body = case A.decode body :: Maybe Value of</span>
+<span class="lineno">  184 </span><span class="spaces">  </span><span class="nottickedoff">Just (A.Object o) -&gt; Right AttachmentLimitsWire</span>
+<span class="lineno">  185 </span><span class="spaces">    </span><span class="nottickedoff">{ alwMaxFileMb = intOr 20 &quot;maxFileMb&quot; o</span>
+<span class="lineno">  186 </span><span class="spaces">    </span><span class="nottickedoff">, alwMaxFilesPerMessage = intOr 10 &quot;maxFilesPerMessage&quot; o</span>
+<span class="lineno">  187 </span><span class="spaces">    </span><span class="nottickedoff">, alwMaxUnsentMbPerSession = intOr 200 &quot;maxUnsentMbPerSession&quot; o</span>
+<span class="lineno">  188 </span><span class="spaces">    </span><span class="nottickedoff">}</span>
+<span class="lineno">  189 </span><span class="spaces">  </span><span class="nottickedoff">_ -&gt; Left &quot;failed to parse attachment limits&quot;</span>
+<span class="lineno">  190 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  191 </span><span class="spaces">    </span><span class="nottickedoff">intOr d k o = case KeyMap.lookup (Key.fromText k) o of</span>
+<span class="lineno">  192 </span><span class="spaces">      </span><span class="nottickedoff">Just (A.Number n) | n &gt;= 0 -&gt; round n</span>
+<span class="lineno">  193 </span><span class="spaces">      </span><span class="nottickedoff">_ -&gt; d</span></span>
+<span class="lineno">  194 </span>
+<span class="lineno">  195 </span>httpGetTabs :: Manager -&gt; Text -&gt; IO (Either Text [TabJson])
+<span class="lineno">  196 </span><span class="decl"><span class="istickedoff">httpGetTabs mgr apiBase = do</span>
+<span class="lineno">  197 </span><span class="spaces">  </span><span class="istickedoff">let url = T.unpack apiBase &lt;&gt; &quot;/tabs&quot;</span>
+<span class="lineno">  198 </span><span class="spaces">  </span><span class="istickedoff">doRequest mgr url methodGet Nothing &gt;&gt;= \case</span>
+<span class="lineno">  199 </span><span class="spaces">    </span><span class="istickedoff">Left e -&gt; pure (Left e)</span>
+<span class="lineno">  200 </span><span class="spaces">    </span><span class="istickedoff">Right body -&gt; pure (parseTabsBody body)</span></span>
+<span class="lineno">  201 </span>
+<span class="lineno">  202 </span>httpGetSessions :: Manager -&gt; Text -&gt; IO (Either Text [Value])
+<span class="lineno">  203 </span><span class="decl"><span class="istickedoff">httpGetSessions mgr apiBase = do</span>
+<span class="lineno">  204 </span><span class="spaces">  </span><span class="istickedoff">let url = T.unpack apiBase &lt;&gt; &quot;/sessions&quot;</span>
+<span class="lineno">  205 </span><span class="spaces">  </span><span class="istickedoff">doRequest mgr url methodGet Nothing &gt;&gt;= \case</span>
+<span class="lineno">  206 </span><span class="spaces">    </span><span class="istickedoff">Left e -&gt; pure (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">  207 </span><span class="spaces">    </span><span class="istickedoff">Right body -&gt;</span>
+<span class="lineno">  208 </span><span class="spaces">      </span><span class="istickedoff">case A.decode body :: Maybe [Value] of</span>
+<span class="lineno">  209 </span><span class="spaces">        </span><span class="istickedoff">Just vs -&gt; pure (Right vs)</span>
+<span class="lineno">  210 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">pure (Left &quot;failed to parse sessions JSON array&quot;)</span></span></span>
+<span class="lineno">  211 </span>
+<span class="lineno">  212 </span>httpGetLists :: Manager -&gt; Text -&gt; IO (Either Text ListsJson)
+<span class="lineno">  213 </span><span class="decl"><span class="istickedoff">httpGetLists mgr apiBase = do</span>
+<span class="lineno">  214 </span><span class="spaces">  </span><span class="istickedoff">let url = T.unpack apiBase &lt;&gt; &quot;/lists&quot;</span>
+<span class="lineno">  215 </span><span class="spaces">  </span><span class="istickedoff">doRequest mgr url <span class="nottickedoff">methodGet</span> Nothing &gt;&gt;= \case</span>
+<span class="lineno">  216 </span><span class="spaces">    </span><span class="istickedoff">Left e -&gt; pure (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">  217 </span><span class="spaces">    </span><span class="istickedoff">Right body -&gt; <span class="nottickedoff">pure (parseListsBody body)</span></span></span>
+<span class="lineno">  218 </span>
+<span class="lineno">  219 </span>data CommandJson = CommandJson
+<span class="lineno">  220 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">cjName</span></span></span>     :: Text
+<span class="lineno">  221 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cjSynopsis</span></span></span> :: Text
+<span class="lineno">  222 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  223 </span>
+<span class="lineno">  224 </span>httpGetCommands :: Manager -&gt; Text -&gt; IO (Either Text [CommandJson])
+<span class="lineno">  225 </span><span class="decl"><span class="nottickedoff">httpGetCommands mgr apiBase = do</span>
+<span class="lineno">  226 </span><span class="spaces">  </span><span class="nottickedoff">let url = T.unpack apiBase &lt;&gt; &quot;/commands&quot;</span>
+<span class="lineno">  227 </span><span class="spaces">  </span><span class="nottickedoff">doRequest mgr url methodGet Nothing &gt;&gt;= \case</span>
+<span class="lineno">  228 </span><span class="spaces">    </span><span class="nottickedoff">Left e -&gt; pure (Left e)</span>
+<span class="lineno">  229 </span><span class="spaces">    </span><span class="nottickedoff">Right body -&gt; case A.decode body :: Maybe [Value] of</span>
+<span class="lineno">  230 </span><span class="spaces">      </span><span class="nottickedoff">Just vs -&gt; pure (Right (mapMaybe parseCommandJson vs))</span>
+<span class="lineno">  231 </span><span class="spaces">      </span><span class="nottickedoff">Nothing -&gt; pure (Left &quot;failed to parse commands JSON array&quot;)</span></span>
+<span class="lineno">  232 </span>
+<span class="lineno">  233 </span>parseCommandJson :: Value -&gt; Maybe CommandJson
+<span class="lineno">  234 </span><span class="decl"><span class="nottickedoff">parseCommandJson (A.Object o) = do</span>
+<span class="lineno">  235 </span><span class="spaces">  </span><span class="nottickedoff">n &lt;- asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;name&quot;) o</span>
+<span class="lineno">  236 </span><span class="spaces">  </span><span class="nottickedoff">let syn = fromMaybe &quot;&quot; (asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;synopsis&quot;) o)</span>
+<span class="lineno">  237 </span><span class="spaces">  </span><span class="nottickedoff">pure (CommandJson n syn)</span>
+<span class="lineno">  238 </span><span class="spaces"></span><span class="nottickedoff">parseCommandJson _ = Nothing</span></span>
+<span class="lineno">  239 </span>
+<span class="lineno">  240 </span>httpNewSession :: Manager -&gt; Text -&gt; Value -&gt; IO (Either Text Text)
+<span class="lineno">  241 </span><span class="decl"><span class="nottickedoff">httpNewSession mgr apiBase body = do</span>
+<span class="lineno">  242 </span><span class="spaces">  </span><span class="nottickedoff">let url = T.unpack apiBase &lt;&gt; &quot;/sessions/new&quot;</span>
+<span class="lineno">  243 </span><span class="spaces">  </span><span class="nottickedoff">doRequest mgr url methodPost (Just body) &gt;&gt;= \case</span>
+<span class="lineno">  244 </span><span class="spaces">    </span><span class="nottickedoff">Left e -&gt; pure (Left e)</span>
+<span class="lineno">  245 </span><span class="spaces">    </span><span class="nottickedoff">Right respBody -&gt; pure (extractSessionId respBody)</span></span>
+<span class="lineno">  246 </span>
+<span class="lineno">  247 </span>data NewSessionResult = NewSessionResult
+<span class="lineno">  248 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">nsrSessionId</span></span></span>   :: Text
+<span class="lineno">  249 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">nsrTabIndex</span></span></span>    :: Maybe Int
+<span class="lineno">  250 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">nsrRebound</span></span></span>     :: Bool
+<span class="lineno">  251 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">nsrRebindError</span></span></span> :: Maybe Text
+<span class="lineno">  252 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">nsrProvider</span></span></span>    :: Text
+<span class="lineno">  253 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">nsrModel</span></span></span>       :: Text
+<span class="lineno">  254 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  255 </span>
+<span class="lineno">  256 </span>httpRebindNew :: Manager -&gt; Text -&gt; SessionId -&gt; Value -&gt; IO (Either Text NewSessionResult)
+<span class="lineno">  257 </span><span class="decl"><span class="nottickedoff">httpRebindNew mgr apiBase sid body = do</span>
+<span class="lineno">  258 </span><span class="spaces">  </span><span class="nottickedoff">let url = T.unpack apiBase &lt;&gt; &quot;/sessions/&quot; &lt;&gt; T.unpack (sessionIdText sid) &lt;&gt; &quot;/new&quot;</span>
+<span class="lineno">  259 </span><span class="spaces">  </span><span class="nottickedoff">doRequest mgr url methodPost (Just body) &gt;&gt;= \case</span>
+<span class="lineno">  260 </span><span class="spaces">    </span><span class="nottickedoff">Left e -&gt; pure (Left e)</span>
+<span class="lineno">  261 </span><span class="spaces">    </span><span class="nottickedoff">Right respBody -&gt; pure (parseNewSessionResult respBody)</span></span>
+<span class="lineno">  262 </span>
+<span class="lineno">  263 </span>rebindBody :: Maybe Text -&gt; Maybe Text -&gt; Maybe Text -&gt; Maybe Text -&gt; Value
+<span class="lineno">  264 </span><span class="decl"><span class="istickedoff">rebindBody mProvider mModel mChannel mMachine = A.object (catMaybes</span>
+<span class="lineno">  265 </span><span class="spaces">  </span><span class="istickedoff">[ (&quot;provider&quot; .=) &lt;$&gt; mProvider</span>
+<span class="lineno">  266 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;model&quot; .=) &lt;$&gt; mModel</span>
+<span class="lineno">  267 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;channel&quot; .=) &lt;$&gt; mChannel</span>
+<span class="lineno">  268 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;machine&quot; .=) &lt;$&gt; nonBlank mMachine</span>
+<span class="lineno">  269 </span><span class="spaces">  </span><span class="istickedoff">])</span></span>
+<span class="lineno">  270 </span>
+<span class="lineno">  271 </span>mintBody :: Maybe Text -&gt; Maybe Text -&gt; Maybe Text -&gt; Maybe Text -&gt; Value
+<span class="lineno">  272 </span><span class="decl"><span class="istickedoff">mintBody mProvider mModel mChannel mMachine = A.object (catMaybes</span>
+<span class="lineno">  273 </span><span class="spaces">  </span><span class="istickedoff">[ (&quot;provider&quot; .=) &lt;$&gt; mProvider</span>
+<span class="lineno">  274 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;model&quot; .=) &lt;$&gt; mModel</span>
+<span class="lineno">  275 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;channel&quot; .=) &lt;$&gt; mChannel</span>
+<span class="lineno">  276 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;machine&quot; .=) &lt;$&gt; nonBlank mMachine</span>
+<span class="lineno">  277 </span><span class="spaces">  </span><span class="istickedoff">])</span></span>
+<span class="lineno">  278 </span>
+<span class="lineno">  279 </span>setupRepoBody :: Text -&gt; Maybe Text -&gt; Value
+<span class="lineno">  280 </span><span class="decl"><span class="istickedoff">setupRepoBody url mBranch = A.object ((&quot;url&quot; .= url) : catMaybes</span>
+<span class="lineno">  281 </span><span class="spaces">  </span><span class="istickedoff">[ (&quot;branch&quot; .=) &lt;$&gt; nonBlank mBranch</span>
+<span class="lineno">  282 </span><span class="spaces">  </span><span class="istickedoff">])</span></span>
+<span class="lineno">  283 </span>
+<span class="lineno">  284 </span>nonBlank :: Maybe Text -&gt; Maybe Text
+<span class="lineno">  285 </span><span class="decl"><span class="istickedoff">nonBlank mText = case T.strip &lt;$&gt; mText of</span>
+<span class="lineno">  286 </span><span class="spaces">  </span><span class="istickedoff">Just b | not (T.null b) -&gt; Just b</span>
+<span class="lineno">  287 </span><span class="spaces">  </span><span class="istickedoff">_                       -&gt; Nothing</span></span>
+<span class="lineno">  288 </span>
+<span class="lineno">  289 </span>httpSetupRepo :: Manager -&gt; Text -&gt; SessionId -&gt; Value -&gt; IO (Either Text ())
+<span class="lineno">  290 </span><span class="decl"><span class="nottickedoff">httpSetupRepo mgr apiBase sid body = do</span>
+<span class="lineno">  291 </span><span class="spaces">  </span><span class="nottickedoff">let url = T.unpack apiBase &lt;&gt; &quot;/sessions/&quot; &lt;&gt; T.unpack (sessionIdText sid) &lt;&gt; &quot;/setup-repo&quot;</span>
+<span class="lineno">  292 </span><span class="spaces">  </span><span class="nottickedoff">doRequest mgr url methodPost (Just body) &gt;&gt;= \case</span>
+<span class="lineno">  293 </span><span class="spaces">    </span><span class="nottickedoff">Left e  -&gt; pure (Left e)</span>
+<span class="lineno">  294 </span><span class="spaces">    </span><span class="nottickedoff">Right _ -&gt; pure (Right ())</span></span>
+<span class="lineno">  295 </span>
+<span class="lineno">  296 </span>httpGetRepos :: Manager -&gt; Text -&gt; IO (Either Text [Value])
+<span class="lineno">  297 </span><span class="decl"><span class="nottickedoff">httpGetRepos mgr apiBase = do</span>
+<span class="lineno">  298 </span><span class="spaces">  </span><span class="nottickedoff">let url = T.unpack apiBase &lt;&gt; &quot;/repos&quot;</span>
+<span class="lineno">  299 </span><span class="spaces">  </span><span class="nottickedoff">doRequest mgr url methodGet Nothing &gt;&gt;= \case</span>
+<span class="lineno">  300 </span><span class="spaces">    </span><span class="nottickedoff">Left e -&gt; pure (Left e)</span>
+<span class="lineno">  301 </span><span class="spaces">    </span><span class="nottickedoff">Right body -&gt; case A.decode body :: Maybe [Value] of</span>
+<span class="lineno">  302 </span><span class="spaces">      </span><span class="nottickedoff">Just vs -&gt; pure (Right vs)</span>
+<span class="lineno">  303 </span><span class="spaces">      </span><span class="nottickedoff">Nothing -&gt; pure (Left &quot;failed to parse repos JSON array&quot;)</span></span>
+<span class="lineno">  304 </span>
+<span class="lineno">  305 </span>parseNewSessionResult :: BL.ByteString -&gt; Either Text NewSessionResult
+<span class="lineno">  306 </span><span class="decl"><span class="istickedoff">parseNewSessionResult body =</span>
+<span class="lineno">  307 </span><span class="spaces">  </span><span class="istickedoff">case A.decode body :: Maybe Value of</span>
+<span class="lineno">  308 </span><span class="spaces">    </span><span class="istickedoff">Just (A.Object o) -&gt;</span>
+<span class="lineno">  309 </span><span class="spaces">      </span><span class="istickedoff">case asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;session_id&quot;) o of</span>
+<span class="lineno">  310 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; Left &quot;new-session response missing 'session_id' field&quot;</span>
+<span class="lineno">  311 </span><span class="spaces">        </span><span class="istickedoff">Just sid</span>
+<span class="lineno">  312 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlyfalse">T.null sid</span> -&gt; <span class="nottickedoff">Left &quot;new-session response has an empty 'session_id'&quot;</span></span>
+<span class="lineno">  313 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>  -&gt; Right NewSessionResult</span>
+<span class="lineno">  314 </span><span class="spaces">              </span><span class="istickedoff">{ nsrSessionId   = sid</span>
+<span class="lineno">  315 </span><span class="spaces">              </span><span class="istickedoff">, nsrTabIndex    = asInt =&lt;&lt; KeyMap.lookup (Key.fromText &quot;tab_index&quot;) o</span>
+<span class="lineno">  316 </span><span class="spaces">              </span><span class="istickedoff">, nsrRebound     = fromMaybe <span class="nottickedoff">False</span></span>
+<span class="lineno">  317 </span><span class="spaces">                                   </span><span class="istickedoff">(asBool =&lt;&lt; KeyMap.lookup (Key.fromText &quot;rebound&quot;) o)</span>
+<span class="lineno">  318 </span><span class="spaces">              </span><span class="istickedoff">, nsrRebindError = asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;rebind_error&quot;) o</span>
+<span class="lineno">  319 </span><span class="spaces">              </span><span class="istickedoff">, nsrProvider    = fromMaybe <span class="nottickedoff">&quot;&quot;</span></span>
+<span class="lineno">  320 </span><span class="spaces">                                   </span><span class="istickedoff">(asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;provider&quot;) o)</span>
+<span class="lineno">  321 </span><span class="spaces">              </span><span class="istickedoff">, nsrModel       = fromMaybe <span class="nottickedoff">&quot;&quot;</span></span>
+<span class="lineno">  322 </span><span class="spaces">                                   </span><span class="istickedoff">(asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;model&quot;) o)</span>
+<span class="lineno">  323 </span><span class="spaces">              </span><span class="istickedoff">}</span>
+<span class="lineno">  324 </span><span class="spaces">    </span><span class="istickedoff">Just _  -&gt; Left &quot;new-session response is not a JSON object&quot;</span>
+<span class="lineno">  325 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; Left &quot;failed to parse new-session response JSON&quot;</span>
+<span class="lineno">  326 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  327 </span><span class="spaces">    </span><span class="istickedoff">asInt (A.Number n) = Just (round n)</span>
+<span class="lineno">  328 </span><span class="spaces">    </span><span class="istickedoff">asInt _            = Nothing</span>
+<span class="lineno">  329 </span><span class="spaces">    </span><span class="istickedoff">asBool (A.Bool b)  = Just b</span>
+<span class="lineno">  330 </span><span class="spaces">    </span><span class="istickedoff">asBool _           = <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  331 </span>
+<span class="lineno">  332 </span>httpGetTranscript :: Manager -&gt; Text -&gt; SessionId -&gt; IO (Either Text [Value])
+<span class="lineno">  333 </span><span class="decl"><span class="istickedoff">httpGetTranscript mgr apiBase sid = do</span>
+<span class="lineno">  334 </span><span class="spaces">  </span><span class="istickedoff">let url = T.unpack apiBase &lt;&gt; &quot;/sessions/&quot; &lt;&gt; T.unpack (sessionIdText sid) &lt;&gt; &quot;/transcript&quot;</span>
+<span class="lineno">  335 </span><span class="spaces">  </span><span class="istickedoff">doRequest mgr url <span class="nottickedoff">methodGet</span> Nothing &gt;&gt;= \case</span>
+<span class="lineno">  336 </span><span class="spaces">    </span><span class="istickedoff">Left e -&gt; pure (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">  337 </span><span class="spaces">    </span><span class="istickedoff">Right body -&gt;</span>
+<span class="lineno">  338 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">case A.decode body :: Maybe [Value] of</span></span>
+<span class="lineno">  339 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">Just vs -&gt; pure (Right vs)</span></span>
+<span class="lineno">  340 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">Nothing -&gt; pure (Left &quot;failed to parse transcript JSON array&quot;)</span></span></span>
+<span class="lineno">  341 </span>
+<span class="lineno">  342 </span>httpAnswerQuestion :: Manager -&gt; Text -&gt; SessionId -&gt; Text -&gt; Text -&gt; IO (Either Text Bool)
+<span class="lineno">  343 </span><span class="decl"><span class="nottickedoff">httpAnswerQuestion mgr apiBase sid qid answer = do</span>
+<span class="lineno">  344 </span><span class="spaces">  </span><span class="nottickedoff">let url = T.unpack apiBase &lt;&gt; &quot;/sessions/&quot; &lt;&gt; T.unpack (sessionIdText sid)</span>
+<span class="lineno">  345 </span><span class="spaces">            </span><span class="nottickedoff">&lt;&gt; &quot;/questions/&quot; &lt;&gt; T.unpack qid &lt;&gt; &quot;/answer&quot;</span>
+<span class="lineno">  346 </span><span class="spaces">  </span><span class="nottickedoff">doRequest mgr url methodPost (Just (answerBodyJson answer)) &gt;&gt;= \case</span>
+<span class="lineno">  347 </span><span class="spaces">    </span><span class="nottickedoff">Left e -&gt; pure (Left e)</span>
+<span class="lineno">  348 </span><span class="spaces">    </span><span class="nottickedoff">Right body -&gt; pure (Right (acceptedFrom body))</span></span>
+<span class="lineno">  349 </span>
+<span class="lineno">  350 </span>data PendingQuestionJson = PendingQuestionJson
+<span class="lineno">  351 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">pqjId</span></span></span>       :: !Text
+<span class="lineno">  352 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pqjKind</span></span></span>     :: !PendingAskKind
+<span class="lineno">  353 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pqjQuestion</span></span></span> :: !Text
+<span class="lineno">  354 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pqjOptions</span></span></span>  :: ![Value]
+<span class="lineno">  355 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  356 </span>
+<span class="lineno">  357 </span>httpGetQuestions :: Manager -&gt; Text -&gt; SessionId -&gt; IO (Either Text [PendingQuestionJson])
+<span class="lineno">  358 </span><span class="decl"><span class="istickedoff">httpGetQuestions mgr apiBase sid = do</span>
+<span class="lineno">  359 </span><span class="spaces">  </span><span class="istickedoff">let url = T.unpack apiBase &lt;&gt; &quot;/sessions/&quot; &lt;&gt; T.unpack (sessionIdText sid)</span>
+<span class="lineno">  360 </span><span class="spaces">            </span><span class="istickedoff">&lt;&gt; &quot;/questions&quot;</span>
+<span class="lineno">  361 </span><span class="spaces">  </span><span class="istickedoff">doRequest mgr url <span class="nottickedoff">methodGet</span> Nothing &gt;&gt;= \case</span>
+<span class="lineno">  362 </span><span class="spaces">    </span><span class="istickedoff">Left e -&gt; pure (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">  363 </span><span class="spaces">    </span><span class="istickedoff">Right body -&gt; <span class="nottickedoff">pure (Right (questionsFrom body))</span></span></span>
+<span class="lineno">  364 </span>
+<span class="lineno">  365 </span>questionsFrom :: BL.ByteString -&gt; [PendingQuestionJson]
+<span class="lineno">  366 </span><span class="decl"><span class="nottickedoff">questionsFrom body =</span>
+<span class="lineno">  367 </span><span class="spaces">  </span><span class="nottickedoff">case A.decode body :: Maybe Value of</span>
+<span class="lineno">  368 </span><span class="spaces">    </span><span class="nottickedoff">Just (A.Array arr) -&gt; mapMaybe parseOne (foldr (:) [] arr)</span>
+<span class="lineno">  369 </span><span class="spaces">    </span><span class="nottickedoff">_                  -&gt; []</span>
+<span class="lineno">  370 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  371 </span><span class="spaces">    </span><span class="nottickedoff">parseOne (A.Object o) = do</span>
+<span class="lineno">  372 </span><span class="spaces">      </span><span class="nottickedoff">qid &lt;- lookupText &quot;id&quot; o</span>
+<span class="lineno">  373 </span><span class="spaces">      </span><span class="nottickedoff">let question = fromMaybe &quot;&quot; (lookupText &quot;question&quot; o)</span>
+<span class="lineno">  374 </span><span class="spaces">          </span><span class="nottickedoff">kind = maybe PakAskHuman pendingAskKindFromText (lookupText &quot;kind&quot; o)</span>
+<span class="lineno">  375 </span><span class="spaces">          </span><span class="nottickedoff">opts = case KeyMap.lookup (Key.fromText &quot;options&quot;) o of</span>
+<span class="lineno">  376 </span><span class="spaces">            </span><span class="nottickedoff">Just (A.Array os) -&gt; foldr (:) [] os</span>
+<span class="lineno">  377 </span><span class="spaces">            </span><span class="nottickedoff">_                 -&gt; []</span>
+<span class="lineno">  378 </span><span class="spaces">      </span><span class="nottickedoff">pure (PendingQuestionJson qid kind question opts)</span>
+<span class="lineno">  379 </span><span class="spaces">    </span><span class="nottickedoff">parseOne _ = Nothing</span>
+<span class="lineno">  380 </span><span class="spaces"></span><span class="nottickedoff"></span>
+<span class="lineno">  381 </span><span class="spaces">    </span><span class="nottickedoff">lookupText k o = case KeyMap.lookup (Key.fromText k) o of</span>
+<span class="lineno">  382 </span><span class="spaces">      </span><span class="nottickedoff">Just (A.String t) -&gt; Just t</span>
+<span class="lineno">  383 </span><span class="spaces">      </span><span class="nottickedoff">_                 -&gt; Nothing</span></span>
+<span class="lineno">  384 </span>
+<span class="lineno">  385 </span>acceptedFrom :: BL.ByteString -&gt; Bool
+<span class="lineno">  386 </span><span class="decl"><span class="nottickedoff">acceptedFrom body =</span>
+<span class="lineno">  387 </span><span class="spaces">  </span><span class="nottickedoff">case A.decode body :: Maybe Value of</span>
+<span class="lineno">  388 </span><span class="spaces">    </span><span class="nottickedoff">Just (A.Object o) -&gt; case KeyMap.lookup (Key.fromText &quot;accepted&quot;) o of</span>
+<span class="lineno">  389 </span><span class="spaces">      </span><span class="nottickedoff">Just (A.Bool b) -&gt; b</span>
+<span class="lineno">  390 </span><span class="spaces">      </span><span class="nottickedoff">_               -&gt; True</span>
+<span class="lineno">  391 </span><span class="spaces">    </span><span class="nottickedoff">_ -&gt; True</span></span>
+<span class="lineno">  392 </span>
+<span class="lineno">  393 </span>answerBodyJson :: Text -&gt; Value
+<span class="lineno">  394 </span><span class="decl"><span class="istickedoff">answerBodyJson answer = A.object [&quot;answer&quot; .= answer]</span></span>
+<span class="lineno">  395 </span>
+<span class="lineno">  396 </span>parseJsonBody :: BL.ByteString -&gt; Either Text Value
+<span class="lineno">  397 </span><span class="decl"><span class="istickedoff">parseJsonBody body =</span>
+<span class="lineno">  398 </span><span class="spaces">  </span><span class="istickedoff">case A.decode body :: Maybe Value of</span>
+<span class="lineno">  399 </span><span class="spaces">    </span><span class="istickedoff">Just v  -&gt; Right v</span>
+<span class="lineno">  400 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; Left &quot;failed to parse JSON&quot;</span></span>
+<span class="lineno">  401 </span>
+<span class="lineno">  402 </span>doRequest :: Manager -&gt; String -&gt; Method -&gt; Maybe Value -&gt; IO (Either Text BL.ByteString)
+<span class="lineno">  403 </span><span class="decl"><span class="istickedoff">doRequest mgr url m mBody = do</span>
+<span class="lineno">  404 </span><span class="spaces">  </span><span class="istickedoff">eReq &lt;- try (parseRequest url) :: IO (Either HttpException Request)</span>
+<span class="lineno">  405 </span><span class="spaces">  </span><span class="istickedoff">case eReq of</span>
+<span class="lineno">  406 </span><span class="spaces">    </span><span class="istickedoff">Left _ -&gt; <span class="nottickedoff">pure (Left (&quot;invalid URL: &quot; &lt;&gt; T.pack url))</span></span>
+<span class="lineno">  407 </span><span class="spaces">    </span><span class="istickedoff">Right req0 -&gt; do</span>
+<span class="lineno">  408 </span><span class="spaces">      </span><span class="istickedoff">let req1 = req0 { method = m }</span>
+<span class="lineno">  409 </span><span class="spaces">          </span><span class="istickedoff">req2 = case mBody of</span>
+<span class="lineno">  410 </span><span class="spaces">            </span><span class="istickedoff">Just bodyVal -&gt;</span>
+<span class="lineno">  411 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">req1 { requestBody = RequestBodyLBS (A.encode bodyVal)</span></span>
+<span class="lineno">  412 </span><span class="spaces">                   </span><span class="istickedoff"><span class="nottickedoff">, requestHeaders = [(&quot;content-type&quot;, &quot;application/json&quot;)]</span></span>
+<span class="lineno">  413 </span><span class="spaces">                   </span><span class="istickedoff"><span class="nottickedoff">}</span></span>
+<span class="lineno">  414 </span><span class="spaces">            </span><span class="istickedoff">Nothing -&gt; req1</span>
+<span class="lineno">  415 </span><span class="spaces">      </span><span class="istickedoff">eResp &lt;- try (httpLbs req2 mgr) :: IO (Either HttpException (Response BL.ByteString))</span>
+<span class="lineno">  416 </span><span class="spaces">      </span><span class="istickedoff">case eResp of</span>
+<span class="lineno">  417 </span><span class="spaces">        </span><span class="istickedoff">Left _ -&gt; pure (Left &quot;HTTP request failed&quot;)</span>
+<span class="lineno">  418 </span><span class="spaces">        </span><span class="istickedoff">Right resp -&gt;</span>
+<span class="lineno">  419 </span><span class="spaces">          </span><span class="istickedoff">let code = statusCode (responseStatus resp)</span>
+<span class="lineno">  420 </span><span class="spaces">          </span><span class="istickedoff">in if <span class="tickonlytrue">code &gt;= 200 &amp;&amp; code &lt;= 299</span></span>
+<span class="lineno">  421 </span><span class="spaces">               </span><span class="istickedoff">then pure (Right (responseBody resp))</span>
+<span class="lineno">  422 </span><span class="spaces">               </span><span class="istickedoff">else <span class="nottickedoff">pure (Left (parseErrorBody code (responseBody resp)))</span></span></span>
+<span class="lineno">  423 </span>
+<span class="lineno">  424 </span>parseErrorBody :: Int -&gt; BL.ByteString -&gt; Text
+<span class="lineno">  425 </span><span class="decl"><span class="istickedoff">parseErrorBody code body =</span>
+<span class="lineno">  426 </span><span class="spaces">  </span><span class="istickedoff">case A.decode body :: Maybe Value of</span>
+<span class="lineno">  427 </span><span class="spaces">    </span><span class="istickedoff">Just (A.Object o) -&gt; case asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;error&quot;) o of</span>
+<span class="lineno">  428 </span><span class="spaces">      </span><span class="istickedoff">Just msg | not (T.null msg) -&gt; msg</span>
+<span class="lineno">  429 </span><span class="spaces">      </span><span class="istickedoff">_                           -&gt; fallback</span>
+<span class="lineno">  430 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; fallback</span>
+<span class="lineno">  431 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  432 </span><span class="spaces">    </span><span class="istickedoff">fallback = &quot;HTTP &quot; &lt;&gt; T.pack (show code)</span></span>
+<span class="lineno">  433 </span>
+<span class="lineno">  434 </span>extractSessionId :: BL.ByteString -&gt; Either Text Text
+<span class="lineno">  435 </span><span class="decl"><span class="nottickedoff">extractSessionId body =</span>
+<span class="lineno">  436 </span><span class="spaces">  </span><span class="nottickedoff">case A.decode body :: Maybe Value of</span>
+<span class="lineno">  437 </span><span class="spaces">    </span><span class="nottickedoff">Just (A.Object o) -&gt;</span>
+<span class="lineno">  438 </span><span class="spaces">      </span><span class="nottickedoff">case asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;session_id&quot;) o of</span>
+<span class="lineno">  439 </span><span class="spaces">        </span><span class="nottickedoff">Just sid -&gt; Right sid</span>
+<span class="lineno">  440 </span><span class="spaces">        </span><span class="nottickedoff">Nothing  -&gt; Left &quot;session response missing 'session_id' field&quot;</span>
+<span class="lineno">  441 </span><span class="spaces">    </span><span class="nottickedoff">Just _ -&gt; Left &quot;session response is not a JSON object&quot;</span>
+<span class="lineno">  442 </span><span class="spaces">    </span><span class="nottickedoff">Nothing -&gt; Left &quot;failed to parse session response JSON&quot;</span></span>
+<span class="lineno">  443 </span>
+<span class="lineno">  444 </span>parseListsBody :: BL.ByteString -&gt; Either Text ListsJson
+<span class="lineno">  445 </span><span class="decl"><span class="nottickedoff">parseListsBody body =</span>
+<span class="lineno">  446 </span><span class="spaces">  </span><span class="nottickedoff">case A.decode body :: Maybe Value of</span>
+<span class="lineno">  447 </span><span class="spaces">    </span><span class="nottickedoff">Just (A.Object o) -&gt; do</span>
+<span class="lineno">  448 </span><span class="spaces">      </span><span class="nottickedoff">tabs &lt;- case KeyMap.lookup (Key.fromText &quot;tabs&quot;) o of</span>
+<span class="lineno">  449 </span><span class="spaces">        </span><span class="nottickedoff">Just (A.Array arr) -&gt; traverse parseTabJson (foldr (:) [] arr)</span>
+<span class="lineno">  450 </span><span class="spaces">        </span><span class="nottickedoff">_                  -&gt; Left &quot;lists response missing 'tabs' array&quot;</span>
+<span class="lineno">  451 </span><span class="spaces">      </span><span class="nottickedoff">let arrOf k = case KeyMap.lookup (Key.fromText k) o of</span>
+<span class="lineno">  452 </span><span class="spaces">            </span><span class="nottickedoff">Just (A.Array arr) -&gt; foldr (:) [] arr</span>
+<span class="lineno">  453 </span><span class="spaces">            </span><span class="nottickedoff">_                  -&gt; []</span>
+<span class="lineno">  454 </span><span class="spaces">      </span><span class="nottickedoff">pure ListsJson</span>
+<span class="lineno">  455 </span><span class="spaces">        </span><span class="nottickedoff">{ ljTabs               = tabs</span>
+<span class="lineno">  456 </span><span class="spaces">        </span><span class="nottickedoff">, ljTabSessions        = arrOf &quot;tabSessions&quot;</span>
+<span class="lineno">  457 </span><span class="spaces">        </span><span class="nottickedoff">, ljThinkingSessionIds = mapMaybe asText (arrOf &quot;thinkingSessionIds&quot;)</span>
+<span class="lineno">  458 </span><span class="spaces">        </span><span class="nottickedoff">}</span>
+<span class="lineno">  459 </span><span class="spaces">    </span><span class="nottickedoff">_ -&gt; Left &quot;failed to parse lists response JSON object&quot;</span></span>
+<span class="lineno">  460 </span>
+<span class="lineno">  461 </span>parseTabsBody :: BL.ByteString -&gt; Either Text [TabJson]
+<span class="lineno">  462 </span><span class="decl"><span class="istickedoff">parseTabsBody body =</span>
+<span class="lineno">  463 </span><span class="spaces">  </span><span class="istickedoff">case A.decode body :: Maybe [Value] of</span>
+<span class="lineno">  464 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">Left &quot;failed to parse tabs JSON array&quot;</span></span>
+<span class="lineno">  465 </span><span class="spaces">    </span><span class="istickedoff">Just vs -&gt; traverse parseTabJson vs</span></span>
+<span class="lineno">  466 </span>
+<span class="lineno">  467 </span>parseTabJson :: Value -&gt; Either Text TabJson
+<span class="lineno">  468 </span><span class="decl"><span class="istickedoff">parseTabJson (A.Object o) =</span>
+<span class="lineno">  469 </span><span class="spaces">  </span><span class="istickedoff">Right TabJson</span>
+<span class="lineno">  470 </span><span class="spaces">    </span><span class="istickedoff">{ tjIndex = case KeyMap.lookup (Key.fromText &quot;index&quot;) o of</span>
+<span class="lineno">  471 </span><span class="spaces">        </span><span class="istickedoff">Just (A.Number n) -&gt; round n</span>
+<span class="lineno">  472 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">0</span></span>
+<span class="lineno">  473 </span><span class="spaces">    </span><span class="istickedoff">, tjSessionId = asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;session_id&quot;) o</span>
+<span class="lineno">  474 </span><span class="spaces">    </span><span class="istickedoff">, tjKind = <span class="nottickedoff">fromMaybe &quot;&quot; (asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;kind&quot;) o)</span></span>
+<span class="lineno">  475 </span><span class="spaces">    </span><span class="istickedoff">, tjLabel = <span class="nottickedoff">asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;label&quot;) o</span></span>
+<span class="lineno">  476 </span><span class="spaces">    </span><span class="istickedoff">, tjStatus = <span class="nottickedoff">asText =&lt;&lt; KeyMap.lookup (Key.fromText &quot;status&quot;) o</span></span>
+<span class="lineno">  477 </span><span class="spaces">    </span><span class="istickedoff">}</span>
+<span class="lineno">  478 </span><span class="spaces"></span><span class="istickedoff">parseTabJson _ = <span class="nottickedoff">Left &quot;tab is not a JSON object&quot;</span></span></span>
+<span class="lineno">  479 </span>
+<span class="lineno">  480 </span>asText :: Value -&gt; Maybe Text
+<span class="lineno">  481 </span><span class="decl"><span class="istickedoff">asText (A.String t) = Just t</span>
+<span class="lineno">  482 </span><span class="spaces"></span><span class="istickedoff">asText _ = Nothing</span></span>
+
+</pre>
+</body>
+</html>

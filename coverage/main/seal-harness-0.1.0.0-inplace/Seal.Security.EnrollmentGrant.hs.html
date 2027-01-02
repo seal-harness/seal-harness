@@ -1,0 +1,489 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Security.EnrollmentGrant
+<span class="lineno">    3 </span>  ( GrantSource (..)
+<span class="lineno">    4 </span>  , grantSourceText
+<span class="lineno">    5 </span>  , parseGrantSource
+<span class="lineno">    6 </span>  , GrantPhase (..)
+<span class="lineno">    7 </span>  , GrantId (..)
+<span class="lineno">    8 </span>  , ChallengeId (..)
+<span class="lineno">    9 </span>  , Grant (..)
+<span class="lineno">   10 </span>  , EnrollmentAuthority
+<span class="lineno">   11 </span>  , GrantDenied (..)
+<span class="lineno">   12 </span>  , GrantContext (..)
+<span class="lineno">   13 </span>  , enrollmentAuthority
+<span class="lineno">   14 </span>  , findAuthority
+<span class="lineno">   15 </span>  , grantToJson
+<span class="lineno">   16 </span>  , grantFromJson
+<span class="lineno">   17 </span>  , grantBody
+<span class="lineno">   18 </span>  , MintedGrant (..)
+<span class="lineno">   19 </span>  , enrollGrant
+<span class="lineno">   20 </span>  , cancelGrant
+<span class="lineno">   21 </span>  , parseTtl
+<span class="lineno">   22 </span>  , defaultTtlFor
+<span class="lineno">   23 </span>  , GrantClaim (..)
+<span class="lineno">   24 </span>  , claimExclusively
+<span class="lineno">   25 </span>  , claimLiveAt
+<span class="lineno">   26 </span>  , effectiveDeadline
+<span class="lineno">   27 </span>  , grantRedeems
+<span class="lineno">   28 </span>  , loadClaimFile
+<span class="lineno">   29 </span>  , releaseClaim
+<span class="lineno">   30 </span>  , bindClaimSuperseding
+<span class="lineno">   31 </span>  , grantLiveAt
+<span class="lineno">   32 </span>  , loadGrantFile
+<span class="lineno">   33 </span>  , saveGrantFile
+<span class="lineno">   34 </span>  , deleteGrantFile
+<span class="lineno">   35 </span>  , tokenDigest
+<span class="lineno">   36 </span>  ) where
+<span class="lineno">   37 </span>
+<span class="lineno">   38 </span>import Data.Aeson (Value, eitherDecode, encode, object, withObject, (.:), (.:?), (.=))
+<span class="lineno">   39 </span>import Data.Aeson.Types (Parser, parseMaybe)
+<span class="lineno">   40 </span>import Data.ByteString (ByteString)
+<span class="lineno">   41 </span>import Data.Maybe (isJust)
+<span class="lineno">   42 </span>import Data.Text (Text)
+<span class="lineno">   43 </span>import Data.Text qualified as T
+<span class="lineno">   44 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   45 </span>import Data.Char (isDigit)
+<span class="lineno">   46 </span>import Data.Time (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
+<span class="lineno">   47 </span>import Data.Time.Format (defaultTimeLocale, formatTime, parseTimeM)
+<span class="lineno">   48 </span>import Control.Exception (IOException, try)
+<span class="lineno">   49 </span>import Control.Monad (forM_, when)
+<span class="lineno">   50 </span>import System.Directory
+<span class="lineno">   51 </span>  ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory
+<span class="lineno">   52 </span>  , removeFile, renameFile )
+<span class="lineno">   53 </span>import System.FilePath ((&lt;/&gt;), takeBaseName, takeDirectory)
+<span class="lineno">   54 </span>import System.IO (hClose, openBinaryTempFile)
+<span class="lineno">   55 </span>import System.Posix.Files (setFileMode)
+<span class="lineno">   56 </span>import System.Posix.IO
+<span class="lineno">   57 </span>  ( OpenFileFlags (creat, exclusive), OpenMode (WriteOnly), defaultFileFlags
+<span class="lineno">   58 </span>  , fdToHandle, openFd )
+<span class="lineno">   59 </span>
+<span class="lineno">   60 </span>import Data.ByteString qualified as BS
+<span class="lineno">   61 </span>import Data.ByteString.Lazy qualified as LBS
+<span class="lineno">   62 </span>import Data.ByteString.Base64.URL qualified as B64Url
+<span class="lineno">   63 </span>
+<span class="lineno">   64 </span>import Seal.Security.Crypto (constantTimeEq, generateToken, sha256Hash)
+<span class="lineno">   65 </span>import Seal.Config.Paths
+<span class="lineno">   66 </span>  ( SealPaths (..), enrollmentGrantPath, enrollmentTokenPath )
+<span class="lineno">   67 </span>import Seal.Security.AccessControl (CredentialAvailability (..))
+<span class="lineno">   68 </span>import Seal.Security.WebAuthn.Types (AccessMode (..))
+<span class="lineno">   69 </span>
+<span class="lineno">   70 </span>data GrantSource
+<span class="lineno">   71 </span>  = CliToken
+<span class="lineno">   72 </span>  | CliWindow
+<span class="lineno">   73 </span>  | Assertion
+<span class="lineno">   74 </span>  | UiToken
+<span class="lineno">   75 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   76 </span>
+<span class="lineno">   77 </span>grantSourceText :: GrantSource -&gt; Text
+<span class="lineno">   78 </span><span class="decl"><span class="istickedoff">grantSourceText source = case source of</span>
+<span class="lineno">   79 </span><span class="spaces">  </span><span class="istickedoff">CliToken  -&gt; &quot;cli_token&quot;</span>
+<span class="lineno">   80 </span><span class="spaces">  </span><span class="istickedoff">CliWindow -&gt; &quot;cli_window&quot;</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">Assertion -&gt; &quot;assertion&quot;</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">UiToken   -&gt; &quot;ui_token&quot;</span></span>
+<span class="lineno">   83 </span>
+<span class="lineno">   84 </span>parseGrantSource :: Text -&gt; Maybe GrantSource
+<span class="lineno">   85 </span><span class="decl"><span class="istickedoff">parseGrantSource raw = case raw of</span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">&quot;cli_token&quot;  -&gt; Just CliToken</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">&quot;cli_window&quot; -&gt; Just CliWindow</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">&quot;assertion&quot;  -&gt; Just Assertion</span>
+<span class="lineno">   89 </span><span class="spaces">  </span><span class="istickedoff">&quot;ui_token&quot;   -&gt; Just UiToken</span>
+<span class="lineno">   90 </span><span class="spaces">  </span><span class="istickedoff">_            -&gt; Nothing</span></span>
+<span class="lineno">   91 </span>
+<span class="lineno">   92 </span>data GrantPhase
+<span class="lineno">   93 </span>  = GrantMinted
+<span class="lineno">   94 </span>  | GrantBound !ChallengeId
+<span class="lineno">   95 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   96 </span>
+<span class="lineno">   97 </span>newtype GrantId = GrantId Text
+<span class="lineno">   98 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   99 </span>
+<span class="lineno">  100 </span>newtype ChallengeId = ChallengeId Text
+<span class="lineno">  101 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  102 </span>
+<span class="lineno">  103 </span>data Grant = Grant
+<span class="lineno">  104 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">grId</span></span></span>        :: !GrantId
+<span class="lineno">  105 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">grExpiresAt</span></span></span> :: !UTCTime
+<span class="lineno">  106 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">grSource</span></span></span>    :: !GrantSource
+<span class="lineno">  107 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">grPhase</span></span></span>     :: !GrantPhase
+<span class="lineno">  108 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">grTokenSha</span></span></span>  :: !(Maybe ByteString)
+<span class="lineno">  109 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  110 </span>
+<span class="lineno">  111 </span>data GrantClaim = GrantClaim
+<span class="lineno">  112 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">clGrantId</span></span></span>     :: !GrantId
+<span class="lineno">  113 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">clChallengeId</span></span></span> :: !ChallengeId
+<span class="lineno">  114 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">clDeadline</span></span></span>    :: !UTCTime
+<span class="lineno">  115 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  116 </span>
+<span class="lineno">  117 </span>type EnrollmentAuthority = GrantSource
+<span class="lineno">  118 </span>
+<span class="lineno">  119 </span>data GrantDenied
+<span class="lineno">  120 </span>  = GrantRequired
+<span class="lineno">  121 </span>  | StepUpRequired
+<span class="lineno">  122 </span>  | GrantInvalid
+<span class="lineno">  123 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  124 </span>
+<span class="lineno">  125 </span>findAuthority
+<span class="lineno">  126 </span>  :: Maybe Text
+<span class="lineno">  127 </span>  -&gt; Maybe Grant
+<span class="lineno">  128 </span>  -&gt; Maybe Grant
+<span class="lineno">  129 </span>  -&gt; Bool
+<span class="lineno">  130 </span>  -&gt; Either GrantDenied Grant
+<span class="lineno">  131 </span><span class="decl"><span class="istickedoff">findAuthority presented fileGrant sessionGrant sessionMatches =</span>
+<span class="lineno">  132 </span><span class="spaces">  </span><span class="istickedoff">case presented of</span>
+<span class="lineno">  133 </span><span class="spaces">    </span><span class="istickedoff">Just raw -&gt;</span>
+<span class="lineno">  134 </span><span class="spaces">      </span><span class="istickedoff">case matchesToken raw fileGrant of</span>
+<span class="lineno">  135 </span><span class="spaces">        </span><span class="istickedoff">Just grant -&gt; Right grant</span>
+<span class="lineno">  136 </span><span class="spaces">        </span><span class="istickedoff">-- The same token is tried against the session grant, and only when the</span>
+<span class="lineno">  137 </span><span class="spaces">        </span><span class="istickedoff">-- requesting session is the one it was minted for. A token that matches</span>
+<span class="lineno">  138 </span><span class="spaces">        </span><span class="istickedoff">-- neither is GrantInvalid: it must not inherit the session grant, which</span>
+<span class="lineno">  139 </span><span class="spaces">        </span><span class="istickedoff">-- would make a wrong token as good as an absent one.</span>
+<span class="lineno">  140 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; case matchesToken raw (if sessionMatches then sessionGrant else Nothing) of</span>
+<span class="lineno">  141 </span><span class="spaces">          </span><span class="istickedoff">Just grant -&gt; Right grant</span>
+<span class="lineno">  142 </span><span class="spaces">          </span><span class="istickedoff">Nothing    -&gt; Left GrantInvalid</span>
+<span class="lineno">  143 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; case fileGrant of</span>
+<span class="lineno">  144 </span><span class="spaces">      </span><span class="istickedoff">Just grant@Grant { grSource = CliWindow } -&gt; Right grant</span>
+<span class="lineno">  145 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; Left (if sessionMatches &amp;&amp; isJust sessionGrant</span>
+<span class="lineno">  146 </span><span class="spaces">                   </span><span class="istickedoff">then StepUpRequired</span>
+<span class="lineno">  147 </span><span class="spaces">                   </span><span class="istickedoff">else GrantRequired)</span>
+<span class="lineno">  148 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  149 </span><span class="spaces">    </span><span class="istickedoff">matchesToken raw mGrant = mGrant &gt;&gt;= \grant -&gt;</span>
+<span class="lineno">  150 </span><span class="spaces">      </span><span class="istickedoff">case grTokenSha grant of</span>
+<span class="lineno">  151 </span><span class="spaces">        </span><span class="istickedoff">Just digest | <span class="tickonlytrue">not (BS.null digest)</span></span>
+<span class="lineno">  152 </span><span class="spaces">                    </span><span class="istickedoff">, constantTimeEq digest (tokenDigest raw) -&gt; Just grant</span>
+<span class="lineno">  153 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; Nothing</span></span>
+<span class="lineno">  154 </span>
+<span class="lineno">  155 </span>tokenDigest :: Text -&gt; ByteString
+<span class="lineno">  156 </span><span class="decl"><span class="istickedoff">tokenDigest = sha256Hash . TE.encodeUtf8</span></span>
+<span class="lineno">  157 </span>
+<span class="lineno">  158 </span>grantToJson :: Grant -&gt; Value
+<span class="lineno">  159 </span><span class="decl"><span class="istickedoff">grantToJson grant = object</span>
+<span class="lineno">  160 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;grant_id&quot; .= grantIdText (grId grant)</span>
+<span class="lineno">  161 </span><span class="spaces">  </span><span class="istickedoff">, &quot;minted_via&quot; .= grantSourceText (grSource grant)</span>
+<span class="lineno">  162 </span><span class="spaces">  </span><span class="istickedoff">, &quot;expires_at&quot; .= isoTime (grExpiresAt grant)</span>
+<span class="lineno">  163 </span><span class="spaces">  </span><span class="istickedoff">, &quot;bound_challenge&quot; .= boundChallenge</span>
+<span class="lineno">  164 </span><span class="spaces">  </span><span class="istickedoff">, &quot;token_sha256&quot; .= fmap base64Text (grTokenSha grant)</span>
+<span class="lineno">  165 </span><span class="spaces">  </span><span class="istickedoff">]</span>
+<span class="lineno">  166 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  167 </span><span class="spaces">    </span><span class="istickedoff">boundChallenge = case grPhase grant of</span>
+<span class="lineno">  168 </span><span class="spaces">      </span><span class="istickedoff">GrantBound cid -&gt; Just (challengeIdText cid)</span>
+<span class="lineno">  169 </span><span class="spaces">      </span><span class="istickedoff">GrantMinted    -&gt; Nothing</span></span>
+<span class="lineno">  170 </span>
+<span class="lineno">  171 </span>grantFromJson :: Value -&gt; Maybe Grant
+<span class="lineno">  172 </span><span class="decl"><span class="istickedoff">grantFromJson = parseMaybe parseGrant</span></span>
+<span class="lineno">  173 </span>
+<span class="lineno">  174 </span>parseGrant :: Value -&gt; Parser Grant
+<span class="lineno">  175 </span><span class="decl"><span class="istickedoff">parseGrant = withObject <span class="nottickedoff">&quot;Grant&quot;</span> $ \o -&gt; do</span>
+<span class="lineno">  176 </span><span class="spaces">  </span><span class="istickedoff">ident@(GrantId rawId) &lt;- GrantId &lt;$&gt; o .: &quot;grant_id&quot;</span>
+<span class="lineno">  177 </span><span class="spaces">  </span><span class="istickedoff">when (any (`elem` (&quot;/\\&quot; :: String)) (T.unpack rawId)</span>
+<span class="lineno">  178 </span><span class="spaces">          </span><span class="istickedoff">|| &quot;..&quot; `T.isInfixOf` rawId)</span>
+<span class="lineno">  179 </span><span class="spaces">    </span><span class="istickedoff">(fail <span class="nottickedoff">&quot;grant_id must not contain a path separator&quot;</span>)</span>
+<span class="lineno">  180 </span><span class="spaces">  </span><span class="istickedoff">source &lt;- o .: &quot;minted_via&quot; &gt;&gt;= requireSource</span>
+<span class="lineno">  181 </span><span class="spaces">  </span><span class="istickedoff">expires &lt;- o .: &quot;expires_at&quot; &gt;&gt;= requireTime</span>
+<span class="lineno">  182 </span><span class="spaces">  </span><span class="istickedoff">phase &lt;- maybe GrantMinted (GrantBound . ChallengeId) &lt;$&gt; o .:? &quot;bound_challenge&quot;</span>
+<span class="lineno">  183 </span><span class="spaces">  </span><span class="istickedoff">digest &lt;- (o .:? &quot;token_sha256&quot;) &gt;&gt;= traverse requireDigest</span>
+<span class="lineno">  184 </span><span class="spaces">  </span><span class="istickedoff">case (source, digest) of</span>
+<span class="lineno">  185 </span><span class="spaces">    </span><span class="istickedoff">(CliWindow, _)     -&gt; pure (Grant ident expires source phase Nothing)</span>
+<span class="lineno">  186 </span><span class="spaces">    </span><span class="istickedoff">(_, Just d)        -&gt; pure (Grant ident expires source phase (Just d))</span>
+<span class="lineno">  187 </span><span class="spaces">    </span><span class="istickedoff">(_, Nothing)       -&gt; fail <span class="nottickedoff">&quot;a token-backed grant must carry token_sha256&quot;</span></span>
+<span class="lineno">  188 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  189 </span><span class="spaces">    </span><span class="istickedoff">requireSource raw = case parseGrantSource raw of</span>
+<span class="lineno">  190 </span><span class="spaces">      </span><span class="istickedoff">Just source -&gt; pure source</span>
+<span class="lineno">  191 </span><span class="spaces">      </span><span class="istickedoff">Nothing     -&gt; fail <span class="nottickedoff">(&quot;unknown minted_via: &quot; &lt;&gt; T.unpack raw)</span></span>
+<span class="lineno">  192 </span><span class="spaces">    </span><span class="istickedoff">requireTime raw = case parseIsoTimeMaybe raw of</span>
+<span class="lineno">  193 </span><span class="spaces">      </span><span class="istickedoff">Just t  -&gt; pure t</span>
+<span class="lineno">  194 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">fail (&quot;unparseable expires_at: &quot; &lt;&gt; T.unpack raw)</span></span>
+<span class="lineno">  195 </span><span class="spaces">    </span><span class="istickedoff">requireDigest raw = case B64Url.decodeUnpadded (TE.encodeUtf8 raw) of</span>
+<span class="lineno">  196 </span><span class="spaces">      </span><span class="istickedoff">Left e   -&gt; <span class="nottickedoff">fail (&quot;token_sha256 is not base64url: &quot; &lt;&gt; e)</span></span>
+<span class="lineno">  197 </span><span class="spaces">      </span><span class="istickedoff">Right bs -&gt; pure bs</span></span>
+<span class="lineno">  198 </span>
+<span class="lineno">  199 </span>grantBody :: Grant -&gt; LBS.ByteString
+<span class="lineno">  200 </span><span class="decl"><span class="istickedoff">grantBody = encode . grantToJson</span></span>
+<span class="lineno">  201 </span>
+<span class="lineno">  202 </span>grantIdText :: GrantId -&gt; Text
+<span class="lineno">  203 </span><span class="decl"><span class="istickedoff">grantIdText (GrantId raw) = raw</span></span>
+<span class="lineno">  204 </span>
+<span class="lineno">  205 </span>challengeIdText :: ChallengeId -&gt; Text
+<span class="lineno">  206 </span><span class="decl"><span class="istickedoff">challengeIdText (ChallengeId raw) = raw</span></span>
+<span class="lineno">  207 </span>
+<span class="lineno">  208 </span>base64Text :: ByteString -&gt; Text
+<span class="lineno">  209 </span><span class="decl"><span class="istickedoff">base64Text = TE.decodeUtf8 . B64Url.encodeUnpadded</span></span>
+<span class="lineno">  210 </span>
+<span class="lineno">  211 </span>isoTime :: UTCTime -&gt; Text
+<span class="lineno">  212 </span><span class="decl"><span class="istickedoff">isoTime = T.pack . formatTime <span class="nottickedoff">defaultTimeLocale</span> &quot;%Y-%m-%dT%H:%M:%SZ&quot;</span></span>
+<span class="lineno">  213 </span>
+<span class="lineno">  214 </span>parseIsoTimeMaybe :: Text -&gt; Maybe UTCTime
+<span class="lineno">  215 </span><span class="decl"><span class="istickedoff">parseIsoTimeMaybe raw =</span>
+<span class="lineno">  216 </span><span class="spaces">  </span><span class="istickedoff">parseTimeM True <span class="nottickedoff">defaultTimeLocale</span> &quot;%Y-%m-%dT%H:%M:%SZ&quot; (T.unpack raw)</span></span>
+<span class="lineno">  217 </span>
+<span class="lineno">  218 </span>data GrantContext = GrantContext
+<span class="lineno">  219 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">gcMode</span></span></span>         :: !AccessMode
+<span class="lineno">  220 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">gcAvailability</span></span></span> :: !CredentialAvailability
+<span class="lineno">  221 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">gcAuthorized</span></span></span>   :: !(Maybe EnrollmentAuthority)
+<span class="lineno">  222 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">gcHasSession</span></span></span>   :: !Bool
+<span class="lineno">  223 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  224 </span>
+<span class="lineno">  225 </span>enrollmentAuthority :: GrantContext -&gt; Either GrantDenied EnrollmentAuthority
+<span class="lineno">  226 </span><span class="decl"><span class="istickedoff">enrollmentAuthority ctx</span>
+<span class="lineno">  227 </span><span class="spaces">  </span><span class="istickedoff">| gcAvailability ctx == NoCredentials = case gcAuthorized ctx of</span>
+<span class="lineno">  228 </span><span class="spaces">      </span><span class="istickedoff">Just CliToken  -&gt; Right CliToken</span>
+<span class="lineno">  229 </span><span class="spaces">      </span><span class="istickedoff">Just CliWindow -&gt; Right CliWindow</span>
+<span class="lineno">  230 </span><span class="spaces">      </span><span class="istickedoff">_              -&gt; Left GrantRequired</span>
+<span class="lineno">  231 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = case (gcMode ctx, gcAuthorized ctx) of</span>
+<span class="lineno">  232 </span><span class="spaces">      </span><span class="istickedoff">(AccessOpen, Just CliToken) -&gt; Right CliToken</span>
+<span class="lineno">  233 </span><span class="spaces">      </span><span class="istickedoff">(AccessOpen, Just UiToken)  -&gt; Right UiToken</span>
+<span class="lineno">  234 </span><span class="spaces">      </span><span class="istickedoff">(AccessOpen, _)             -&gt; Left GrantRequired</span>
+<span class="lineno">  235 </span><span class="spaces">      </span><span class="istickedoff">(AccessPasskey, Just CliToken) -&gt; Right CliToken</span>
+<span class="lineno">  236 </span><span class="spaces">      </span><span class="istickedoff">(AccessPasskey, Just UiToken) -&gt; Right UiToken</span>
+<span class="lineno">  237 </span><span class="spaces">      </span><span class="istickedoff">(AccessPasskey, _) | gcAvailability ctx == UnusableOnly -&gt; Left GrantRequired</span>
+<span class="lineno">  238 </span><span class="spaces">      </span><span class="istickedoff">(AccessPasskey, Just Assertion) -&gt; Right Assertion</span>
+<span class="lineno">  239 </span><span class="spaces">      </span><span class="istickedoff">(AccessPasskey, Nothing)</span>
+<span class="lineno">  240 </span><span class="spaces">        </span><span class="istickedoff">| gcHasSession ctx -&gt; Left StepUpRequired</span>
+<span class="lineno">  241 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>        -&gt; Left GrantRequired</span>
+<span class="lineno">  242 </span><span class="spaces">      </span><span class="istickedoff">(AccessPasskey, Just _) -&gt; Left GrantRequired</span>
+<span class="lineno">  243 </span><span class="spaces">      </span><span class="istickedoff">(AccessUnconfigured, Just CliToken) -&gt; Right CliToken</span>
+<span class="lineno">  244 </span><span class="spaces">      </span><span class="istickedoff">(AccessUnconfigured, _)             -&gt; Left GrantRequired</span></span>
+<span class="lineno">  245 </span>
+<span class="lineno">  246 </span>grantLiveAt :: UTCTime -&gt; Grant -&gt; Bool
+<span class="lineno">  247 </span><span class="decl"><span class="istickedoff">grantLiveAt now grant = now &lt; grExpiresAt grant</span></span>
+<span class="lineno">  248 </span>
+<span class="lineno">  249 </span>-- | Read the outstanding grant.
+<span class="lineno">  250 </span>--
+<span class="lineno">  251 </span>-- Three states collapse to @Nothing@, deliberately:
+<span class="lineno">  252 </span>--
+<span class="lineno">  253 </span>-- * absent — the normal state;
+<span class="lineno">  254 </span>-- * unparseable — treated as absent /and deleted/, because a file the gateway
+<span class="lineno">  255 </span>--   cannot read must never be more permissive than no file (design §7.3);
+<span class="lineno">  256 </span>-- * expired — treated as absent, but left on disk for the reaper. Reaping on a
+<span class="lineno">  257 </span>--   polled read would turn @GET \/status@ into a writer.
+<span class="lineno">  258 </span>--
+<span class="lineno">  259 </span>-- Never cached: the CLI mints grants while the daemon runs, so a cached copy
+<span class="lineno">  260 </span>-- would be invisible until restart.
+<span class="lineno">  261 </span>loadGrantFile :: FilePath -&gt; IO (Maybe Grant)
+<span class="lineno">  262 </span><span class="decl"><span class="istickedoff">loadGrantFile path = do</span>
+<span class="lineno">  263 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist path</span>
+<span class="lineno">  264 </span><span class="spaces">  </span><span class="istickedoff">if not exists</span>
+<span class="lineno">  265 </span><span class="spaces">    </span><span class="istickedoff">then pure Nothing</span>
+<span class="lineno">  266 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  267 </span><span class="spaces">      </span><span class="istickedoff">raw &lt;- LBS.readFile path</span>
+<span class="lineno">  268 </span><span class="spaces">      </span><span class="istickedoff">case eitherDecode raw of</span>
+<span class="lineno">  269 </span><span class="spaces">        </span><span class="istickedoff">Right value -&gt; case grantFromJson value of</span>
+<span class="lineno">  270 </span><span class="spaces">          </span><span class="istickedoff">Just grant -&gt; pure (Just grant)</span>
+<span class="lineno">  271 </span><span class="spaces">          </span><span class="istickedoff">Nothing    -&gt; reap path</span>
+<span class="lineno">  272 </span><span class="spaces">        </span><span class="istickedoff">Left _ -&gt; reap path</span>
+<span class="lineno">  273 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  274 </span><span class="spaces">    </span><span class="istickedoff">reap p = removeFile p &gt;&gt; pure Nothing</span></span>
+<span class="lineno">  275 </span>
+<span class="lineno">  276 </span>saveGrantFile :: FilePath -&gt; Grant -&gt; IO (Either Text ())
+<span class="lineno">  277 </span><span class="decl"><span class="istickedoff">saveGrantFile path grant = do</span>
+<span class="lineno">  278 </span><span class="spaces">  </span><span class="istickedoff">let dir = takeDirectory path</span>
+<span class="lineno">  279 </span><span class="spaces">  </span><span class="istickedoff">(tmp, h) &lt;- openBinaryTempFile dir (takeBaseName path &lt;&gt; &quot;.tmp&quot;)</span>
+<span class="lineno">  280 </span><span class="spaces">  </span><span class="istickedoff">LBS.hPut h (grantBody grant)</span>
+<span class="lineno">  281 </span><span class="spaces">  </span><span class="istickedoff">hClose h</span>
+<span class="lineno">  282 </span><span class="spaces">  </span><span class="istickedoff">setFileMode tmp 0o600</span>
+<span class="lineno">  283 </span><span class="spaces">  </span><span class="istickedoff">renameFile tmp path</span>
+<span class="lineno">  284 </span><span class="spaces">  </span><span class="istickedoff">pure (Right ())</span></span>
+<span class="lineno">  285 </span>
+<span class="lineno">  286 </span>deleteGrantFile :: FilePath -&gt; IO ()
+<span class="lineno">  287 </span><span class="decl"><span class="istickedoff">deleteGrantFile path = do</span>
+<span class="lineno">  288 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist path</span>
+<span class="lineno">  289 </span><span class="spaces">  </span><span class="istickedoff">when exists (removeFile path)</span></span>
+<span class="lineno">  290 </span>
+<span class="lineno">  291 </span>effectiveDeadline :: Grant -&gt; UTCTime -&gt; NominalDiffTime -&gt; UTCTime
+<span class="lineno">  292 </span><span class="decl"><span class="istickedoff">effectiveDeadline grant now challengeTtl =</span>
+<span class="lineno">  293 </span><span class="spaces">  </span><span class="istickedoff">min (grExpiresAt grant) (addUTCTime challengeTtl now)</span></span>
+<span class="lineno">  294 </span>
+<span class="lineno">  295 </span>claimLiveAt :: UTCTime -&gt; GrantClaim -&gt; Bool
+<span class="lineno">  296 </span><span class="decl"><span class="istickedoff">claimLiveAt now claim = now &lt; clDeadline claim</span></span>
+<span class="lineno">  297 </span>
+<span class="lineno">  298 </span>grantRedeems :: ChallengeId -&gt; Grant -&gt; Bool
+<span class="lineno">  299 </span><span class="decl"><span class="istickedoff">grantRedeems challenge grant = grPhase grant == GrantBound challenge</span></span>
+<span class="lineno">  300 </span>
+<span class="lineno">  301 </span>claimExclusively :: FilePath -&gt; GrantClaim -&gt; IO Bool
+<span class="lineno">  302 </span><span class="decl"><span class="istickedoff">claimExclusively path claim = do</span>
+<span class="lineno">  303 </span><span class="spaces">  </span><span class="istickedoff">opened &lt;- try (openFd path WriteOnly defaultFileFlags</span>
+<span class="lineno">  304 </span><span class="spaces">                   </span><span class="istickedoff">{ creat = Just 0o600, exclusive = True })</span>
+<span class="lineno">  305 </span><span class="spaces">  </span><span class="istickedoff">case opened of</span>
+<span class="lineno">  306 </span><span class="spaces">    </span><span class="istickedoff">Left (_ :: IOException) -&gt; pure False</span>
+<span class="lineno">  307 </span><span class="spaces">    </span><span class="istickedoff">Right fd -&gt; do</span>
+<span class="lineno">  308 </span><span class="spaces">      </span><span class="istickedoff">h &lt;- fdToHandle fd</span>
+<span class="lineno">  309 </span><span class="spaces">      </span><span class="istickedoff">LBS.hPut h (claimBody claim)</span>
+<span class="lineno">  310 </span><span class="spaces">      </span><span class="istickedoff">hClose h</span>
+<span class="lineno">  311 </span><span class="spaces">      </span><span class="istickedoff">setFileMode path 0o600</span>
+<span class="lineno">  312 </span><span class="spaces">      </span><span class="istickedoff">pure True</span></span>
+<span class="lineno">  313 </span>
+<span class="lineno">  314 </span>-- | Give the claim back, but only if it is still /this/ ceremony's claim.
+<span class="lineno">  315 </span>--
+<span class="lineno">  316 </span>-- Compare-and-delete: a failed verify must not delete a claim that a newer
+<span class="lineno">  317 </span>-- @options@ has already replaced, or the retry would find the grant claimed by
+<span class="lineno">  318 </span>-- nobody and the loser of that race would win the next one.
+<span class="lineno">  319 </span>releaseClaim :: FilePath -&gt; ChallengeId -&gt; IO ()
+<span class="lineno">  320 </span><span class="decl"><span class="istickedoff">releaseClaim path challenge = do</span>
+<span class="lineno">  321 </span><span class="spaces">  </span><span class="istickedoff">held &lt;- loadClaimFile path</span>
+<span class="lineno">  322 </span><span class="spaces">  </span><span class="istickedoff">case held of</span>
+<span class="lineno">  323 </span><span class="spaces">    </span><span class="istickedoff">Just claim | clChallengeId claim == challenge -&gt; deleteGrantFile path</span>
+<span class="lineno">  324 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; pure <span class="nottickedoff">()</span></span></span>
+<span class="lineno">  325 </span>
+<span class="lineno">  326 </span>bindClaimSuperseding :: FilePath -&gt; GrantClaim -&gt; IO Bool
+<span class="lineno">  327 </span><span class="decl"><span class="istickedoff">bindClaimSuperseding path claim = do</span>
+<span class="lineno">  328 </span><span class="spaces">  </span><span class="istickedoff">won &lt;- claimExclusively path claim</span>
+<span class="lineno">  329 </span><span class="spaces">  </span><span class="istickedoff">if won</span>
+<span class="lineno">  330 </span><span class="spaces">    </span><span class="istickedoff">then pure True</span>
+<span class="lineno">  331 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  332 </span><span class="spaces">      </span><span class="istickedoff">deleteGrantFile path</span>
+<span class="lineno">  333 </span><span class="spaces">      </span><span class="istickedoff">claimExclusively path claim</span></span>
+<span class="lineno">  334 </span>
+<span class="lineno">  335 </span>loadClaimFile :: FilePath -&gt; IO (Maybe GrantClaim)
+<span class="lineno">  336 </span><span class="decl"><span class="istickedoff">loadClaimFile path = do</span>
+<span class="lineno">  337 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist path</span>
+<span class="lineno">  338 </span><span class="spaces">  </span><span class="istickedoff">if not exists</span>
+<span class="lineno">  339 </span><span class="spaces">    </span><span class="istickedoff">then pure Nothing</span>
+<span class="lineno">  340 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  341 </span><span class="spaces">      </span><span class="istickedoff">raw &lt;- LBS.readFile path</span>
+<span class="lineno">  342 </span><span class="spaces">      </span><span class="istickedoff">pure (either (const Nothing) claimFromJson (eitherDecode raw))</span></span>
+<span class="lineno">  343 </span>
+<span class="lineno">  344 </span>claimBody :: GrantClaim -&gt; LBS.ByteString
+<span class="lineno">  345 </span><span class="decl"><span class="istickedoff">claimBody claim = encode (object</span>
+<span class="lineno">  346 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;grant_id&quot; .= grantIdText (clGrantId claim)</span>
+<span class="lineno">  347 </span><span class="spaces">  </span><span class="istickedoff">, &quot;challenge_id&quot; .= challengeIdText (clChallengeId claim)</span>
+<span class="lineno">  348 </span><span class="spaces">  </span><span class="istickedoff">, &quot;deadline&quot; .= isoTime (clDeadline claim)</span>
+<span class="lineno">  349 </span><span class="spaces">  </span><span class="istickedoff">])</span></span>
+<span class="lineno">  350 </span>
+<span class="lineno">  351 </span>claimFromJson :: Value -&gt; Maybe GrantClaim
+<span class="lineno">  352 </span><span class="decl"><span class="istickedoff">claimFromJson = parseMaybe $ withObject <span class="nottickedoff">&quot;GrantClaim&quot;</span> $ \o -&gt; do</span>
+<span class="lineno">  353 </span><span class="spaces">  </span><span class="istickedoff">ident     &lt;- GrantId &lt;$&gt; o .: &quot;grant_id&quot;</span>
+<span class="lineno">  354 </span><span class="spaces">  </span><span class="istickedoff">challenge &lt;- ChallengeId &lt;$&gt; o .: &quot;challenge_id&quot;</span>
+<span class="lineno">  355 </span><span class="spaces">  </span><span class="istickedoff">deadline  &lt;- o .: &quot;deadline&quot; &gt;&gt;= requireTime</span>
+<span class="lineno">  356 </span><span class="spaces">  </span><span class="istickedoff">pure (GrantClaim ident challenge deadline)</span>
+<span class="lineno">  357 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  358 </span><span class="spaces">    </span><span class="istickedoff">requireTime raw = case parseIsoTimeMaybe raw of</span>
+<span class="lineno">  359 </span><span class="spaces">      </span><span class="istickedoff">Just t  -&gt; pure t</span>
+<span class="lineno">  360 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">fail (&quot;unparseable deadline: &quot; &lt;&gt; T.unpack raw)</span></span></span>
+<span class="lineno">  361 </span>
+<span class="lineno">  362 </span>data MintedGrant = MintedGrant
+<span class="lineno">  363 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">mgGrant</span></span></span> :: !Grant
+<span class="lineno">  364 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">mgToken</span></span></span> :: !(Maybe Text)
+<span class="lineno">  365 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  366 </span>
+<span class="lineno">  367 </span>defaultGrantTtl :: GrantSource -&gt; NominalDiffTime
+<span class="lineno">  368 </span><span class="decl"><span class="istickedoff">defaultGrantTtl CliWindow = 5 * 60</span>
+<span class="lineno">  369 </span><span class="spaces"></span><span class="istickedoff">defaultGrantTtl UiToken   = 5 * 60</span>
+<span class="lineno">  370 </span><span class="spaces"></span><span class="istickedoff">defaultGrantTtl _         = 10 * 60</span></span>
+<span class="lineno">  371 </span>
+<span class="lineno">  372 </span>enrollGrant
+<span class="lineno">  373 </span>  :: SealPaths
+<span class="lineno">  374 </span>  -&gt; GrantSource
+<span class="lineno">  375 </span>  -&gt; NominalDiffTime
+<span class="lineno">  376 </span>  -&gt; Bool
+<span class="lineno">  377 </span>  -&gt; IO (Either Text MintedGrant)
+<span class="lineno">  378 </span><span class="decl"><span class="istickedoff">enrollGrant paths source ttl force = do</span>
+<span class="lineno">  379 </span><span class="spaces">  </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">  380 </span><span class="spaces">  </span><span class="istickedoff">createDirectoryIfMissing True (spState paths)</span>
+<span class="lineno">  381 </span><span class="spaces">  </span><span class="istickedoff">existing &lt;- loadGrantFile (enrollmentGrantPath paths)</span>
+<span class="lineno">  382 </span><span class="spaces">  </span><span class="istickedoff">case existing of</span>
+<span class="lineno">  383 </span><span class="spaces">    </span><span class="istickedoff">Just grant | <span class="tickonlytrue">grantLiveAt now grant</span>, not force -&gt;</span>
+<span class="lineno">  384 </span><span class="spaces">      </span><span class="istickedoff">pure (Left (outstandingRefusal now grant))</span>
+<span class="lineno">  385 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; do</span>
+<span class="lineno">  386 </span><span class="spaces">      </span><span class="istickedoff">token &lt;- case source of</span>
+<span class="lineno">  387 </span><span class="spaces">        </span><span class="istickedoff">CliWindow -&gt; pure Nothing</span>
+<span class="lineno">  388 </span><span class="spaces">        </span><span class="istickedoff">_         -&gt; Just &lt;$&gt; generateToken 32</span>
+<span class="lineno">  389 </span><span class="spaces">      </span><span class="istickedoff">ident &lt;- GrantId &lt;$&gt; generateToken 16</span>
+<span class="lineno">  390 </span><span class="spaces">      </span><span class="istickedoff">let grant = Grant</span>
+<span class="lineno">  391 </span><span class="spaces">            </span><span class="istickedoff">{ grId        = ident</span>
+<span class="lineno">  392 </span><span class="spaces">            </span><span class="istickedoff">, grExpiresAt = addUTCTime ttl now</span>
+<span class="lineno">  393 </span><span class="spaces">            </span><span class="istickedoff">, grSource    = source</span>
+<span class="lineno">  394 </span><span class="spaces">            </span><span class="istickedoff">, grPhase     = GrantMinted</span>
+<span class="lineno">  395 </span><span class="spaces">            </span><span class="istickedoff">, grTokenSha  = tokenDigest &lt;$&gt; token</span>
+<span class="lineno">  396 </span><span class="spaces">            </span><span class="istickedoff">}</span>
+<span class="lineno">  397 </span><span class="spaces">      </span><span class="istickedoff">reapClaims paths</span>
+<span class="lineno">  398 </span><span class="spaces">      </span><span class="istickedoff">reapTokenFile paths</span>
+<span class="lineno">  399 </span><span class="spaces">      </span><span class="istickedoff">saved &lt;- saveGrantFile (enrollmentGrantPath paths) grant</span>
+<span class="lineno">  400 </span><span class="spaces">      </span><span class="istickedoff">pure $ case saved of</span>
+<span class="lineno">  401 </span><span class="spaces">        </span><span class="istickedoff">Left err  -&gt; <span class="nottickedoff">Left err</span></span>
+<span class="lineno">  402 </span><span class="spaces">        </span><span class="istickedoff">Right ()  -&gt; Right (MintedGrant grant token)</span></span>
+<span class="lineno">  403 </span>
+<span class="lineno">  404 </span>cancelGrant :: SealPaths -&gt; IO ()
+<span class="lineno">  405 </span><span class="decl"><span class="istickedoff">cancelGrant paths = do</span>
+<span class="lineno">  406 </span><span class="spaces">  </span><span class="istickedoff">deleteGrantFile (enrollmentGrantPath paths)</span>
+<span class="lineno">  407 </span><span class="spaces">  </span><span class="istickedoff">reapClaims paths</span>
+<span class="lineno">  408 </span><span class="spaces">  </span><span class="istickedoff">reapTokenFile paths</span></span>
+<span class="lineno">  409 </span>
+<span class="lineno">  410 </span>reapClaims :: SealPaths -&gt; IO ()
+<span class="lineno">  411 </span><span class="decl"><span class="istickedoff">reapClaims paths = do</span>
+<span class="lineno">  412 </span><span class="spaces">  </span><span class="istickedoff">present &lt;- doesDirectoryExist (spState paths)</span>
+<span class="lineno">  413 </span><span class="spaces">  </span><span class="istickedoff">when present $ do</span>
+<span class="lineno">  414 </span><span class="spaces">    </span><span class="istickedoff">entries &lt;- listDirectory (spState paths)</span>
+<span class="lineno">  415 </span><span class="spaces">    </span><span class="istickedoff">forM_ entries $ \entry -&gt; when (claimPrefix `T.isPrefixOf` T.pack entry) $</span>
+<span class="lineno">  416 </span><span class="spaces">      </span><span class="istickedoff">removeFile (spState paths &lt;/&gt; entry)</span>
+<span class="lineno">  417 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  418 </span><span class="spaces">    </span><span class="istickedoff">claimPrefix = &quot;enrollment-grant.claimed-&quot;</span></span>
+<span class="lineno">  419 </span>
+<span class="lineno">  420 </span>reapTokenFile :: SealPaths -&gt; IO ()
+<span class="lineno">  421 </span><span class="decl"><span class="istickedoff">reapTokenFile paths = do</span>
+<span class="lineno">  422 </span><span class="spaces">  </span><span class="istickedoff">let path = enrollmentTokenPath paths</span>
+<span class="lineno">  423 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist path</span>
+<span class="lineno">  424 </span><span class="spaces">  </span><span class="istickedoff">when exists (removeFile path)</span></span>
+<span class="lineno">  425 </span>
+<span class="lineno">  426 </span>grantRemaining :: UTCTime -&gt; Grant -&gt; NominalDiffTime
+<span class="lineno">  427 </span><span class="decl"><span class="istickedoff">grantRemaining now grant = diffUTCTime (grExpiresAt grant) now</span></span>
+<span class="lineno">  428 </span>
+<span class="lineno">  429 </span>outstandingRefusal :: UTCTime -&gt; Grant -&gt; Text
+<span class="lineno">  430 </span><span class="decl"><span class="istickedoff">outstandingRefusal now grant =</span>
+<span class="lineno">  431 </span><span class="spaces">  </span><span class="istickedoff">&quot;an enrollment grant is already outstanding (minted via &quot;</span>
+<span class="lineno">  432 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; grantSourceText (grSource grant) &lt;&gt; &quot;, &quot;</span>
+<span class="lineno">  433 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; tshowSeconds (grantRemaining now grant) &lt;&gt; &quot; left).\n&quot;</span>
+<span class="lineno">  434 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; &quot;  Use the token you were given, or re-run with --force to replace it,\n&quot;</span>
+<span class="lineno">  435 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; &quot;  or run `seal access-control enroll --cancel` to drop it.&quot;</span></span>
+<span class="lineno">  436 </span>
+<span class="lineno">  437 </span>tshowSeconds :: NominalDiffTime -&gt; Text
+<span class="lineno">  438 </span><span class="decl"><span class="istickedoff">tshowSeconds delta =</span>
+<span class="lineno">  439 </span><span class="spaces">  </span><span class="istickedoff">T.pack (show (max 0 (ceiling (realToFrac delta :: Double) :: Int))) &lt;&gt; &quot;s&quot;</span></span>
+<span class="lineno">  440 </span>
+<span class="lineno">  441 </span>parseTtl :: Text -&gt; Either Text NominalDiffTime
+<span class="lineno">  442 </span><span class="decl"><span class="istickedoff">parseTtl raw =</span>
+<span class="lineno">  443 </span><span class="spaces">  </span><span class="istickedoff">case T.unsnoc (T.strip raw) of</span>
+<span class="lineno">  444 </span><span class="spaces">    </span><span class="istickedoff">Just (digits, unit) | <span class="tickonlytrue">not (T.null digits)</span>, <span class="tickonlytrue">T.all isAsciiDigit digits</span> -&gt;</span>
+<span class="lineno">  445 </span><span class="spaces">      </span><span class="istickedoff">let multiplier = case unit of</span>
+<span class="lineno">  446 </span><span class="spaces">            </span><span class="istickedoff">'s' -&gt; 1</span>
+<span class="lineno">  447 </span><span class="spaces">            </span><span class="istickedoff">'m' -&gt; <span class="nottickedoff">60</span></span>
+<span class="lineno">  448 </span><span class="spaces">            </span><span class="istickedoff">'h' -&gt; 3600</span>
+<span class="lineno">  449 </span><span class="spaces">            </span><span class="istickedoff">_   -&gt; 0</span>
+<span class="lineno">  450 </span><span class="spaces">      </span><span class="istickedoff">in if multiplier == 0</span>
+<span class="lineno">  451 </span><span class="spaces">           </span><span class="istickedoff">then Left (badTtl raw)</span>
+<span class="lineno">  452 </span><span class="spaces">           </span><span class="istickedoff">else Right (fromIntegral (max 30 (min 86400 (digitsToSeconds digits * multiplier))))</span>
+<span class="lineno">  453 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Left (badTtl raw)</span></span>
+<span class="lineno">  454 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  455 </span><span class="spaces">    </span><span class="istickedoff">badTtl value =</span>
+<span class="lineno">  456 </span><span class="spaces">      </span><span class="istickedoff">&quot;--ttl \&quot;&quot; &lt;&gt; value &lt;&gt; &quot;\&quot; is not a duration.\n&quot;</span>
+<span class="lineno">  457 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;  Use a number followed by s, m or h — for example 90s, 10m or 1h.&quot;</span></span>
+<span class="lineno">  458 </span>
+<span class="lineno">  459 </span>isAsciiDigit :: Char -&gt; Bool
+<span class="lineno">  460 </span><span class="decl"><span class="istickedoff">isAsciiDigit = isDigit</span></span>
+<span class="lineno">  461 </span>
+<span class="lineno">  462 </span>digitsToSeconds :: Text -&gt; Integer
+<span class="lineno">  463 </span><span class="decl"><span class="istickedoff">digitsToSeconds = T.foldl' (\acc c -&gt; acc * 10 + toInteger (fromEnum c - fromEnum '0')) 0</span></span>
+<span class="lineno">  464 </span>
+<span class="lineno">  465 </span>defaultTtlFor :: GrantSource -&gt; NominalDiffTime
+<span class="lineno">  466 </span><span class="decl"><span class="istickedoff">defaultTtlFor = defaultGrantTtl</span></span>
+
+</pre>
+</body>
+</html>

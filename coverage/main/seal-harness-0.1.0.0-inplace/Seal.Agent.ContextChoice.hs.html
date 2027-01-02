@@ -1,0 +1,160 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Agent.ContextChoice
+<span class="lineno">    3 </span>  (
+<span class="lineno">    4 </span>    ChoiceAnswer (..)
+<span class="lineno">    5 </span>  , ChoiceOutcome (..)
+<span class="lineno">    6 </span>  , parseChoice
+<span class="lineno">    7 </span>  , outcomeOf
+<span class="lineno">    8 </span>  , choicePromptQuestion
+<span class="lineno">    9 </span>  , choicePromptOptions
+<span class="lineno">   10 </span>  , noticeCompact
+<span class="lineno">   11 </span>  , noticeAutoHandoff
+<span class="lineno">   12 </span>  , noticeManualHandoff
+<span class="lineno">   13 </span>  , noticeNoChoice
+<span class="lineno">   14 </span>  , noticeUnattended
+<span class="lineno">   15 </span>  , noticeHandoffFailed
+<span class="lineno">   16 </span>  , contextTooLargeWarning
+<span class="lineno">   17 </span>  , contextBlocked
+<span class="lineno">   18 </span>  , qualifiesForContextChoice
+<span class="lineno">   19 </span>  , noPersonTurn
+<span class="lineno">   20 </span>  ) where
+<span class="lineno">   21 </span>
+<span class="lineno">   22 </span>import Data.Aeson (Value (..))
+<span class="lineno">   23 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   24 </span>import Data.Text (Text)
+<span class="lineno">   25 </span>import Data.Text qualified as T
+<span class="lineno">   26 </span>
+<span class="lineno">   27 </span>import Seal.Agent.Injection (idleWakeText)
+<span class="lineno">   28 </span>import Seal.Core.MessageSource (MessageSource (..))
+<span class="lineno">   29 </span>import Seal.Gateway.Types.ChannelKind (ChannelKind (..))
+<span class="lineno">   30 </span>import Seal.Handles.AskReply (QuestionOption (..))
+<span class="lineno">   31 </span>import Seal.Session.Meta (SessionMeta (..))
+<span class="lineno">   32 </span>import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
+<span class="lineno">   33 </span>
+<span class="lineno">   34 </span>data ChoiceAnswer
+<span class="lineno">   35 </span>  = ChoiceNoPerson
+<span class="lineno">   36 </span>  | ChoiceReply Text
+<span class="lineno">   37 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   38 </span>
+<span class="lineno">   39 </span>data ChoiceOutcome
+<span class="lineno">   40 </span>  = OutcomeCompact
+<span class="lineno">   41 </span>  | OutcomeAutoHandoff
+<span class="lineno">   42 </span>  | OutcomeManualHandoff
+<span class="lineno">   43 </span>  | OutcomeNoChoice
+<span class="lineno">   44 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>parseChoice :: Text -&gt; ChoiceOutcome
+<span class="lineno">   47 </span><span class="decl"><span class="istickedoff">parseChoice raw</span>
+<span class="lineno">   48 </span><span class="spaces">  </span><span class="istickedoff">| key == &quot;1&quot; || key == compactKey = OutcomeCompact</span>
+<span class="lineno">   49 </span><span class="spaces">  </span><span class="istickedoff">| key == &quot;2&quot; || key == autoKey    = OutcomeAutoHandoff</span>
+<span class="lineno">   50 </span><span class="spaces">  </span><span class="istickedoff">| key == &quot;3&quot; || key == manualKey  = OutcomeManualHandoff</span>
+<span class="lineno">   51 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>                       = OutcomeNoChoice</span>
+<span class="lineno">   52 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   53 </span><span class="spaces">    </span><span class="istickedoff">key = T.toLower (T.strip raw)</span>
+<span class="lineno">   54 </span><span class="spaces">    </span><span class="istickedoff">compactKey = T.toLower compactLabel</span>
+<span class="lineno">   55 </span><span class="spaces">    </span><span class="istickedoff">autoKey = T.toLower autoLabel</span>
+<span class="lineno">   56 </span><span class="spaces">    </span><span class="istickedoff">manualKey = T.toLower manualLabel</span></span>
+<span class="lineno">   57 </span>
+<span class="lineno">   58 </span>outcomeOf :: ChoiceAnswer -&gt; ChoiceOutcome
+<span class="lineno">   59 </span><span class="decl"><span class="istickedoff">outcomeOf ChoiceNoPerson  = OutcomeNoChoice</span>
+<span class="lineno">   60 </span><span class="spaces"></span><span class="istickedoff">outcomeOf (ChoiceReply t) = parseChoice t</span></span>
+<span class="lineno">   61 </span>
+<span class="lineno">   62 </span>compactLabel, autoLabel, manualLabel :: Text
+<span class="lineno">   63 </span><span class="decl"><span class="istickedoff">compactLabel = &quot;Compact&quot;</span></span>
+<span class="lineno">   64 </span><span class="decl"><span class="istickedoff">autoLabel = &quot;Automatic handoff&quot;</span></span>
+<span class="lineno">   65 </span><span class="decl"><span class="istickedoff">manualLabel = &quot;Manual handoff&quot;</span></span>
+<span class="lineno">   66 </span>
+<span class="lineno">   67 </span>choicePromptQuestion :: Text
+<span class="lineno">   68 </span><span class="decl"><span class="istickedoff">choicePromptQuestion =</span>
+<span class="lineno">   69 </span><span class="spaces">  </span><span class="istickedoff">&quot;This conversation is too large for the model's context window. What would \</span>
+<span class="lineno">   70 </span><span class="spaces">  </span><span class="istickedoff">\you like to do? Nothing is sent until you choose.&quot;</span></span>
+<span class="lineno">   71 </span>
+<span class="lineno">   72 </span>choicePromptOptions :: [QuestionOption]
+<span class="lineno">   73 </span><span class="decl"><span class="istickedoff">choicePromptOptions =</span>
+<span class="lineno">   74 </span><span class="spaces">  </span><span class="istickedoff">[ QuestionOption compactLabel</span>
+<span class="lineno">   75 </span><span class="spaces">      </span><span class="istickedoff">&quot;Summarise older messages for this request. The full history stays on disk.&quot;</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="istickedoff">, QuestionOption autoLabel</span>
+<span class="lineno">   77 </span><span class="spaces">      </span><span class="istickedoff">&quot;Start a new session to continue this work, and end this turn.&quot;</span>
+<span class="lineno">   78 </span><span class="spaces">  </span><span class="istickedoff">, QuestionOption manualLabel</span>
+<span class="lineno">   79 </span><span class="spaces">      </span><span class="istickedoff">&quot;End this turn so you can write and commit the handoff yourself.&quot;</span>
+<span class="lineno">   80 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">   81 </span>
+<span class="lineno">   82 </span>noticeCompact :: Text
+<span class="lineno">   83 </span><span class="decl"><span class="istickedoff">noticeCompact =</span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">&quot;Older messages were summarised for the request just sent. The full \</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">\conversation is still in this session's history.&quot;</span></span>
+<span class="lineno">   86 </span>
+<span class="lineno">   87 </span>noticeAutoHandoff :: Text -&gt; Text
+<span class="lineno">   88 </span><span class="decl"><span class="istickedoff">noticeAutoHandoff newSid =</span>
+<span class="lineno">   89 </span><span class="spaces">  </span><span class="istickedoff">&quot;Handed off to a new session: &quot; &lt;&gt; newSid &lt;&gt; &quot;. This turn ends here.&quot;</span></span>
+<span class="lineno">   90 </span>
+<span class="lineno">   91 </span>noticeManualHandoff :: Text
+<span class="lineno">   92 </span><span class="decl"><span class="istickedoff">noticeManualHandoff =</span>
+<span class="lineno">   93 </span><span class="spaces">  </span><span class="istickedoff">&quot;Turn ended. Write and commit the handoff document, then start a new session.&quot;</span></span>
+<span class="lineno">   94 </span>
+<span class="lineno">   95 </span>noticeNoChoice :: Text
+<span class="lineno">   96 </span><span class="decl"><span class="istickedoff">noticeNoChoice =</span>
+<span class="lineno">   97 </span><span class="spaces">  </span><span class="istickedoff">&quot;Request not sent: this conversation is too large for the model's context \</span>
+<span class="lineno">   98 </span><span class="spaces">  </span><span class="istickedoff">\window, and no choice was made. Compact, hand off, or start a new session.&quot;</span></span>
+<span class="lineno">   99 </span>
+<span class="lineno">  100 </span>noticeUnattended :: Text
+<span class="lineno">  101 </span><span class="decl"><span class="istickedoff">noticeUnattended =</span>
+<span class="lineno">  102 </span><span class="spaces">  </span><span class="istickedoff">&quot;Request not sent: the context window is full and no person is available to \</span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="istickedoff">\choose what to do.&quot;</span></span>
+<span class="lineno">  104 </span>
+<span class="lineno">  105 </span>noticeHandoffFailed :: Text
+<span class="lineno">  106 </span><span class="decl"><span class="istickedoff">noticeHandoffFailed =</span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">&quot;Request not sent: a new session could not be started. Compact, hand off \</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">\manually, or start a new session.&quot;</span></span>
+<span class="lineno">  109 </span>
+<span class="lineno">  110 </span>contextTooLargeWarning :: Text
+<span class="lineno">  111 </span><span class="decl"><span class="istickedoff">contextTooLargeWarning =</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">&quot;This session is over the model's context window. The next turn will ask again.&quot;</span></span>
+<span class="lineno">  113 </span>
+<span class="lineno">  114 </span>contextBlocked :: [EntryRecord] -&gt; Bool
+<span class="lineno">  115 </span><span class="decl"><span class="istickedoff">contextBlocked entries =</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">case [ sentence</span>
+<span class="lineno">  117 </span><span class="spaces">       </span><span class="istickedoff">| e &lt;- reverse entries</span>
+<span class="lineno">  118 </span><span class="spaces">       </span><span class="istickedoff">, erKind e == EKHarness</span>
+<span class="lineno">  119 </span><span class="spaces">       </span><span class="istickedoff">, Just (String sentence) &lt;- [Map.lookup &quot;sessionNotice&quot; (erMeta e)]</span>
+<span class="lineno">  120 </span><span class="spaces">       </span><span class="istickedoff">, sentence /= contextTooLargeWarning</span>
+<span class="lineno">  121 </span><span class="spaces">       </span><span class="istickedoff">] of</span>
+<span class="lineno">  122 </span><span class="spaces">    </span><span class="istickedoff">(newest : _) -&gt; newest == noticeNoChoice</span>
+<span class="lineno">  123 </span><span class="spaces">    </span><span class="istickedoff">[]           -&gt; False</span></span>
+<span class="lineno">  124 </span>
+<span class="lineno">  125 </span>qualifiesForContextChoice :: SessionMeta -&gt; Bool
+<span class="lineno">  126 </span><span class="decl"><span class="istickedoff">qualifiesForContextChoice meta =</span>
+<span class="lineno">  127 </span><span class="spaces">  </span><span class="istickedoff">case smParent meta of</span>
+<span class="lineno">  128 </span><span class="spaces">    </span><span class="istickedoff">Just _  -&gt; False</span>
+<span class="lineno">  129 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; smChannel meta `elem` [&quot;web&quot;, &quot;cli&quot;, &quot;signal&quot;, &quot;telegram&quot;]</span></span>
+<span class="lineno">  130 </span>
+<span class="lineno">  131 </span>noPersonTurn :: SessionMeta -&gt; Maybe MessageSource -&gt; Text -&gt; Bool
+<span class="lineno">  132 </span><span class="decl"><span class="istickedoff">noPersonTurn meta mSrc userText =</span>
+<span class="lineno">  133 </span><span class="spaces">  </span><span class="istickedoff">userText == idleWakeText</span>
+<span class="lineno">  134 </span><span class="spaces">    </span><span class="istickedoff">|| maybe False isNonHumanKind mSrc</span>
+<span class="lineno">  135 </span><span class="spaces">    </span><span class="istickedoff">|| not (qualifiesForContextChoice meta)</span>
+<span class="lineno">  136 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  137 </span><span class="spaces">    </span><span class="istickedoff">isNonHumanKind ms = msChannelKind ms `elem` [Agent, Background]</span></span>
+
+</pre>
+</body>
+</html>

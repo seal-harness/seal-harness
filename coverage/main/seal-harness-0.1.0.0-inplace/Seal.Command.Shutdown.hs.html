@@ -1,0 +1,170 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE ForeignFunctionInterface #-}
+<span class="lineno">    2 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    3 </span>module Seal.Command.Shutdown
+<span class="lineno">    4 </span>  ( handleServeInterrupt
+<span class="lineno">    5 </span>  , handleServeTerminate
+<span class="lineno">    6 </span>  , installSigtermReporter
+<span class="lineno">    7 </span>  , decodeSigtermSender
+<span class="lineno">    8 </span>  , sigtermMarker
+<span class="lineno">    9 </span>  , shutdownHeadline
+<span class="lineno">   10 </span>  , isLiveSubagent
+<span class="lineno">   11 </span>  , renderLiveSubagents
+<span class="lineno">   12 </span>  , shutdownExitCode
+<span class="lineno">   13 </span>  ) where
+<span class="lineno">   14 </span>
+<span class="lineno">   15 </span>import Control.Concurrent (forkIO)
+<span class="lineno">   16 </span>import Control.Exception (AsyncException (..), SomeException, throwIO, try)
+<span class="lineno">   17 </span>import Data.Bits ((.|.), shiftL)
+<span class="lineno">   18 </span>import Data.ByteString qualified as BS
+<span class="lineno">   19 </span>import Data.IORef (IORef, readIORef)
+<span class="lineno">   20 </span>import Data.Text (Text)
+<span class="lineno">   21 </span>import Data.Text qualified as T
+<span class="lineno">   22 </span>import Foreign.C.Types (CInt (..))
+<span class="lineno">   23 </span>import System.Exit (ExitCode (..), exitWith)
+<span class="lineno">   24 </span>import System.IO (hSetBinaryMode)
+<span class="lineno">   25 </span>import System.Posix.IO (createPipe, fdToHandle)
+<span class="lineno">   26 </span>import System.Posix.Signals
+<span class="lineno">   27 </span>  ( Handler (..), installHandler, raiseSignal, sigTERM )
+<span class="lineno">   28 </span>
+<span class="lineno">   29 </span>import Katip (Severity (..), ls)
+<span class="lineno">   30 </span>
+<span class="lineno">   31 </span>import Seal.Agent.Runtime.Delegation (subagentIdText)
+<span class="lineno">   32 </span>import Seal.Agent.Runtime.Registry
+<span class="lineno">   33 </span>  ( AgentInstance (..), AgentRuntime, AgentStatus (..), listAgents )
+<span class="lineno">   34 </span>import Seal.Core.Types (sessionIdText)
+<span class="lineno">   35 </span>import Seal.Logging.Logger (SealLogger, closeSealLogger, logIO)
+<span class="lineno">   36 </span>
+<span class="lineno">   37 </span>shutdownExitCode :: ExitCode
+<span class="lineno">   38 </span><span class="decl"><span class="istickedoff">shutdownExitCode = ExitFailure 130</span></span>
+<span class="lineno">   39 </span>
+<span class="lineno">   40 </span>handleServeInterrupt :: SealLogger -&gt; IORef (Maybe AgentRuntime) -&gt; AsyncException -&gt; IO ()
+<span class="lineno">   41 </span><span class="decl"><span class="istickedoff">handleServeInterrupt logger runtimeRef = \case</span>
+<span class="lineno">   42 </span><span class="spaces">  </span><span class="istickedoff">UserInterrupt -&gt; do</span>
+<span class="lineno">   43 </span><span class="spaces">    </span><span class="istickedoff">logShutdown logger runtimeRef</span>
+<span class="lineno">   44 </span><span class="spaces">    </span><span class="istickedoff">exitWith shutdownExitCode</span>
+<span class="lineno">   45 </span><span class="spaces">  </span><span class="istickedoff">other -&gt; throwIO other</span></span>
+<span class="lineno">   46 </span>
+<span class="lineno">   47 </span>logShutdown :: SealLogger -&gt; IORef (Maybe AgentRuntime) -&gt; IO ()
+<span class="lineno">   48 </span><span class="decl"><span class="istickedoff">logShutdown = logShutdownWith &quot;SIGINT received (Ctrl-C)&quot;</span></span>
+<span class="lineno">   49 </span>
+<span class="lineno">   50 </span>logShutdownWith :: Text -&gt; SealLogger -&gt; IORef (Maybe AgentRuntime) -&gt; IO ()
+<span class="lineno">   51 </span><span class="decl"><span class="istickedoff">logShutdownWith marker logger runtimeRef = do</span>
+<span class="lineno">   52 </span><span class="spaces">  </span><span class="istickedoff">mRuntime &lt;- readIORef runtimeRef</span>
+<span class="lineno">   53 </span><span class="spaces">  </span><span class="istickedoff">case mRuntime of</span>
+<span class="lineno">   54 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt;</span>
+<span class="lineno">   55 </span><span class="spaces">      </span><span class="istickedoff">logIO logger InfoS</span>
+<span class="lineno">   56 </span><span class="spaces">        </span><span class="istickedoff">(ls (marker &lt;&gt; &quot;; shutting down during startup&quot;</span>
+<span class="lineno">   57 </span><span class="spaces">             </span><span class="istickedoff">&lt;&gt; &quot; (the sub-agent runtime was not created yet)&quot;))</span>
+<span class="lineno">   58 </span><span class="spaces">    </span><span class="istickedoff">Just runtime -&gt; do</span>
+<span class="lineno">   59 </span><span class="spaces">      </span><span class="istickedoff">instances &lt;- listAgents runtime</span>
+<span class="lineno">   60 </span><span class="spaces">      </span><span class="istickedoff">let live = filter isLiveSubagent instances</span>
+<span class="lineno">   61 </span><span class="spaces">      </span><span class="istickedoff">logIO logger InfoS (ls (shutdownHeadline marker (length live)))</span>
+<span class="lineno">   62 </span><span class="spaces">      </span><span class="istickedoff">mapM_ (logIO logger InfoS . ls) (renderLiveSubagents live)</span></span>
+<span class="lineno">   63 </span>
+<span class="lineno">   64 </span>shutdownHeadline :: Text -&gt; Int -&gt; Text
+<span class="lineno">   65 </span><span class="decl"><span class="istickedoff">shutdownHeadline marker n = case n of</span>
+<span class="lineno">   66 </span><span class="spaces">  </span><span class="istickedoff">0 -&gt; marker &lt;&gt; &quot;; shutting down: no live sub-agents&quot;</span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">1 -&gt; marker &lt;&gt; &quot;; shutting down: 1 live sub-agent\</span>
+<span class="lineno">   68 </span><span class="spaces">       </span><span class="istickedoff">\ will be killed with this process&quot;</span>
+<span class="lineno">   69 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; marker &lt;&gt; &quot;; shutting down: &quot; &lt;&gt; T.pack (show n)</span>
+<span class="lineno">   70 </span><span class="spaces">       </span><span class="istickedoff">&lt;&gt; &quot; live sub-agents will be killed with this process&quot;</span></span>
+<span class="lineno">   71 </span>
+<span class="lineno">   72 </span>handleServeTerminate :: SealLogger -&gt; IORef (Maybe AgentRuntime) -&gt; IO ()
+<span class="lineno">   73 </span><span class="decl"><span class="nottickedoff">handleServeTerminate logger runtimeRef = do</span>
+<span class="lineno">   74 </span><span class="spaces">  </span><span class="nottickedoff">logShutdownWith &quot;SIGTERM received (signal 15)&quot; logger runtimeRef</span>
+<span class="lineno">   75 </span><span class="spaces">  </span><span class="nottickedoff">_ &lt;- try (closeSealLogger logger) :: IO (Either SomeException ())</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="nottickedoff">_ &lt;- installHandler sigTERM Default Nothing</span>
+<span class="lineno">   77 </span><span class="spaces">  </span><span class="nottickedoff">raiseSignal sigTERM</span></span>
+<span class="lineno">   78 </span>
+<span class="lineno">   79 </span>installSigtermReporter :: SealLogger -&gt; IORef (Maybe AgentRuntime) -&gt; IO ()
+<span class="lineno">   80 </span><span class="decl"><span class="nottickedoff">installSigtermReporter logger runtimeRef = do</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="nottickedoff">(readFd, writeFd) &lt;- createPipe</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="nottickedoff">rc &lt;- c_installSigtermReporter (fromIntegral writeFd)</span>
+<span class="lineno">   83 </span><span class="spaces">  </span><span class="nottickedoff">if rc /= 0</span>
+<span class="lineno">   84 </span><span class="spaces">    </span><span class="nottickedoff">then do</span>
+<span class="lineno">   85 </span><span class="spaces">      </span><span class="nottickedoff">logIO logger WarningS</span>
+<span class="lineno">   86 </span><span class="spaces">        </span><span class="nottickedoff">(ls (T.pack &quot;SIGTERM sender reporter could not be installed; falling back to handler without sender&quot;))</span>
+<span class="lineno">   87 </span><span class="spaces">      </span><span class="nottickedoff">_ &lt;- installHandler sigTERM (Catch (handleServeTerminate logger runtimeRef)) Nothing</span>
+<span class="lineno">   88 </span><span class="spaces">      </span><span class="nottickedoff">pure ()</span>
+<span class="lineno">   89 </span><span class="spaces">    </span><span class="nottickedoff">else do</span>
+<span class="lineno">   90 </span><span class="spaces">      </span><span class="nottickedoff">readH &lt;- fdToHandle readFd</span>
+<span class="lineno">   91 </span><span class="spaces">      </span><span class="nottickedoff">hSetBinaryMode readH True</span>
+<span class="lineno">   92 </span><span class="spaces">      </span><span class="nottickedoff">_ &lt;- forkIO $ do</span>
+<span class="lineno">   93 </span><span class="spaces">        </span><span class="nottickedoff">raw &lt;- BS.hGet readH 12</span>
+<span class="lineno">   94 </span><span class="spaces">        </span><span class="nottickedoff">let (senderPid, senderUid) = case decodeSigtermSender raw of</span>
+<span class="lineno">   95 </span><span class="spaces">              </span><span class="nottickedoff">Just (_, p, u) -&gt; (p, u)</span>
+<span class="lineno">   96 </span><span class="spaces">              </span><span class="nottickedoff">Nothing -&gt; (-1, -1)</span>
+<span class="lineno">   97 </span><span class="spaces">        </span><span class="nottickedoff">logShutdownWith (sigtermMarker senderPid senderUid) logger runtimeRef</span>
+<span class="lineno">   98 </span><span class="spaces">        </span><span class="nottickedoff">_ &lt;- try (closeSealLogger logger) :: IO (Either SomeException ())</span>
+<span class="lineno">   99 </span><span class="spaces">        </span><span class="nottickedoff">_ &lt;- c_resetSigtermDefault</span>
+<span class="lineno">  100 </span><span class="spaces">        </span><span class="nottickedoff">raiseSignal sigTERM</span>
+<span class="lineno">  101 </span><span class="spaces">      </span><span class="nottickedoff">pure ()</span></span>
+<span class="lineno">  102 </span>
+<span class="lineno">  103 </span>sigtermMarker :: Int -&gt; Int -&gt; Text
+<span class="lineno">  104 </span><span class="decl"><span class="istickedoff">sigtermMarker senderPid senderUid =</span>
+<span class="lineno">  105 </span><span class="spaces">  </span><span class="istickedoff">&quot;SIGTERM received (signal 15) from pid=&quot; &lt;&gt; T.pack (show senderPid)</span>
+<span class="lineno">  106 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; &quot; uid=&quot; &lt;&gt; T.pack (show senderUid)</span></span>
+<span class="lineno">  107 </span>
+<span class="lineno">  108 </span>decodeSigtermSender :: BS.ByteString -&gt; Maybe (Int, Int, Int)
+<span class="lineno">  109 </span><span class="decl"><span class="istickedoff">decodeSigtermSender bs</span>
+<span class="lineno">  110 </span><span class="spaces">  </span><span class="istickedoff">| BS.length bs &lt; 12 = Nothing</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Just (get32 0, get32 4, get32 8)</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  113 </span><span class="spaces">    </span><span class="istickedoff">get32 off =</span>
+<span class="lineno">  114 </span><span class="spaces">      </span><span class="istickedoff">let byte i = fromIntegral (BS.index bs (off + i)) :: Int</span>
+<span class="lineno">  115 </span><span class="spaces">      </span><span class="istickedoff">in byte 0</span>
+<span class="lineno">  116 </span><span class="spaces">           </span><span class="istickedoff">.|. (byte 1 `shiftL` 8)</span>
+<span class="lineno">  117 </span><span class="spaces">           </span><span class="istickedoff">.|. (byte 2 `shiftL` 16)</span>
+<span class="lineno">  118 </span><span class="spaces">           </span><span class="istickedoff">.|. (byte 3 `shiftL` 24)</span></span>
+<span class="lineno">  119 </span>
+<span class="lineno">  120 </span>foreign import ccall unsafe &quot;seal_install_sigterm_reporter&quot;
+<span class="lineno">  121 </span>  c_installSigtermReporter :: CInt -&gt; IO CInt
+<span class="lineno">  122 </span>
+<span class="lineno">  123 </span>foreign import ccall unsafe &quot;seal_reset_sigterm_default&quot;
+<span class="lineno">  124 </span>  c_resetSigtermDefault :: IO CInt
+<span class="lineno">  125 </span>
+<span class="lineno">  126 </span>isLiveSubagent :: AgentInstance -&gt; Bool
+<span class="lineno">  127 </span><span class="decl"><span class="istickedoff">isLiveSubagent inst = case aiStatus inst of</span>
+<span class="lineno">  128 </span><span class="spaces">  </span><span class="istickedoff">Starting -&gt; <span class="nottickedoff">True</span></span>
+<span class="lineno">  129 </span><span class="spaces">  </span><span class="istickedoff">Running  -&gt; True</span>
+<span class="lineno">  130 </span><span class="spaces">  </span><span class="istickedoff">_        -&gt; <span class="nottickedoff">False</span></span></span>
+<span class="lineno">  131 </span>
+<span class="lineno">  132 </span>renderLiveSubagents :: [AgentInstance] -&gt; [Text]
+<span class="lineno">  133 </span><span class="decl"><span class="istickedoff">renderLiveSubagents = map render . filter isLiveSubagent</span>
+<span class="lineno">  134 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  135 </span><span class="spaces">    </span><span class="istickedoff">render inst =</span>
+<span class="lineno">  136 </span><span class="spaces">      </span><span class="istickedoff">&quot;  sub-agent &quot; &lt;&gt; subagentIdText (aiSubagentId inst)</span>
+<span class="lineno">  137 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot; parent=&quot; &lt;&gt; sessionIdText (aiParentSession inst)</span>
+<span class="lineno">  138 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot; child=&quot; &lt;&gt; sessionIdText (aiSession inst)</span>
+<span class="lineno">  139 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot; depth=&quot; &lt;&gt; T.pack (show (aiDepth inst))</span>
+<span class="lineno">  140 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot; status=&quot; &lt;&gt; statusText (aiStatus inst)</span>
+<span class="lineno">  141 </span><span class="spaces">    </span><span class="istickedoff">statusText = \case</span>
+<span class="lineno">  142 </span><span class="spaces">      </span><span class="istickedoff">Starting    -&gt; <span class="nottickedoff">&quot;starting&quot;</span></span>
+<span class="lineno">  143 </span><span class="spaces">      </span><span class="istickedoff">Running     -&gt; &quot;running&quot;</span>
+<span class="lineno">  144 </span><span class="spaces">      </span><span class="istickedoff">Idle        -&gt; <span class="nottickedoff">&quot;idle&quot;</span></span>
+<span class="lineno">  145 </span><span class="spaces">      </span><span class="istickedoff">Stopped     -&gt; <span class="nottickedoff">&quot;stopped&quot;</span></span>
+<span class="lineno">  146 </span><span class="spaces">      </span><span class="istickedoff">Interrupted -&gt; <span class="nottickedoff">&quot;interrupted&quot;</span></span>
+<span class="lineno">  147 </span><span class="spaces">      </span><span class="istickedoff">Crashed err -&gt; <span class="nottickedoff">&quot;crashed: &quot; &lt;&gt; err</span></span></span>
+
+</pre>
+</body>
+</html>

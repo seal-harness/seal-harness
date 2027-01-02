@@ -1,0 +1,46 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>module Seal.Harness.Id
+<span class="lineno">    2 </span>  ( HarnessId (..)
+<span class="lineno">    3 </span>  , newHarnessId
+<span class="lineno">    4 </span>  , parseHarnessId
+<span class="lineno">    5 </span>  , harnessIdToText
+<span class="lineno">    6 </span>  , isValidHarnessIdText
+<span class="lineno">    7 </span>  ) where
+<span class="lineno">    8 </span>
+<span class="lineno">    9 </span>import Data.Bits ((.&amp;.), (.|.), complement)
+<span class="lineno">   10 </span>import Data.Text qualified as T
+<span class="lineno">   11 </span>import Data.UUID.Types qualified as U
+<span class="lineno">   12 </span>import Data.Word (Word64)
+<span class="lineno">   13 </span>import System.Random (randomIO)
+<span class="lineno">   14 </span>
+<span class="lineno">   15 </span>import Seal.Gateway.Types.HarnessId
+<span class="lineno">   16 </span>
+<span class="lineno">   17 </span>newHarnessId :: IO HarnessId
+<span class="lineno">   18 </span><span class="decl"><span class="istickedoff">newHarnessId = do</span>
+<span class="lineno">   19 </span><span class="spaces">  </span><span class="istickedoff">w1 &lt;- randomIO</span>
+<span class="lineno">   20 </span><span class="spaces">  </span><span class="istickedoff">w2 &lt;- randomIO</span>
+<span class="lineno">   21 </span><span class="spaces">  </span><span class="istickedoff">let v1 = (w1 .&amp;. complement 0x0000F000) .|. (0x4000 :: Word64)</span>
+<span class="lineno">   22 </span><span class="spaces">      </span><span class="istickedoff">v2 = (w2 .|. 0x8000000000000000) .&amp;. complement 0x4000000000000000</span>
+<span class="lineno">   23 </span><span class="spaces">  </span><span class="istickedoff">pure (HarnessId (T.pack (U.toString (U.fromWords64 v1 v2))))</span></span>
+
+</pre>
+</body>
+</html>

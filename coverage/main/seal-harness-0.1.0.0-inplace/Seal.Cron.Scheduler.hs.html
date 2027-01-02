@@ -1,0 +1,235 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Cron.Scheduler
+<span class="lineno">    3 </span>  ( CronScheduler (..)
+<span class="lineno">    4 </span>  , startCronScheduler
+<span class="lineno">    5 </span>  , tick
+<span class="lineno">    6 </span>  , untilNextTick
+<span class="lineno">    7 </span>  , tickMargin
+<span class="lineno">    8 </span>  , cronSpawnBlocklist
+<span class="lineno">    9 </span>  , defaultTickInterval
+<span class="lineno">   10 </span>  , defaultMaxConcurrent
+<span class="lineno">   11 </span>  , maxConsecutiveFailures
+<span class="lineno">   12 </span>  , applyRunOutcome
+<span class="lineno">   13 </span>  , markRunning
+<span class="lineno">   14 </span>  , isRunActive
+<span class="lineno">   15 </span>  , cronStaleAfterSeconds
+<span class="lineno">   16 </span>  , reconcileStaleRuns
+<span class="lineno">   17 </span>  , checkAutoDisable
+<span class="lineno">   18 </span>  ) where
+<span class="lineno">   19 </span>
+<span class="lineno">   20 </span>import Control.Concurrent (threadDelay)
+<span class="lineno">   21 </span>import Control.Concurrent.STM (TVar, readTVarIO)
+<span class="lineno">   22 </span>import Control.Monad (unless, void, when)
+<span class="lineno">   23 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   24 </span>import Data.Int (Int64)
+<span class="lineno">   25 </span>import Data.Set (Set)
+<span class="lineno">   26 </span>import Data.Set qualified as Set
+<span class="lineno">   27 </span>import Data.Text (Text)
+<span class="lineno">   28 </span>import Data.Text qualified as T
+<span class="lineno">   29 </span>import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
+<span class="lineno">   30 </span>import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
+<span class="lineno">   31 </span>import Seal.Core.Types (OpName (..))
+<span class="lineno">   32 </span>import Seal.Core.Types qualified as SCT (sessionIdText)
+<span class="lineno">   33 </span>import Seal.Cron.Types
+<span class="lineno">   34 </span>import Seal.Cron.Store
+<span class="lineno">   35 </span>import Seal.ISA.Ops.Cron (CronFireDelegate)
+<span class="lineno">   36 </span>
+<span class="lineno">   37 </span>cronSpawnBlocklist :: Set OpName
+<span class="lineno">   38 </span><span class="decl"><span class="istickedoff">cronSpawnBlocklist = Set.fromList</span>
+<span class="lineno">   39 </span><span class="spaces">  </span><span class="istickedoff">[ OpName &quot;CRON_MANAGE&quot;</span>
+<span class="lineno">   40 </span><span class="spaces">  </span><span class="istickedoff">, OpName &quot;SECRET_MANAGE&quot;</span>
+<span class="lineno">   41 </span><span class="spaces">  </span><span class="istickedoff">, OpName &quot;AGENT_MANAGE&quot;</span>
+<span class="lineno">   42 </span><span class="spaces">  </span><span class="istickedoff">, OpName &quot;AGENT_DEF_MANAGE&quot;</span>
+<span class="lineno">   43 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">   44 </span>
+<span class="lineno">   45 </span>defaultTickInterval :: Int
+<span class="lineno">   46 </span><span class="decl"><span class="nottickedoff">defaultTickInterval = 60</span></span>
+<span class="lineno">   47 </span>
+<span class="lineno">   48 </span>defaultMaxConcurrent :: Int
+<span class="lineno">   49 </span><span class="decl"><span class="nottickedoff">defaultMaxConcurrent = 5</span></span>
+<span class="lineno">   50 </span>
+<span class="lineno">   51 </span>maxConsecutiveFailures :: Int
+<span class="lineno">   52 </span><span class="decl"><span class="istickedoff">maxConsecutiveFailures = 5</span></span>
+<span class="lineno">   53 </span>
+<span class="lineno">   54 </span>data CronScheduler = CronScheduler
+<span class="lineno">   55 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">csStore</span></span></span>         :: CronStore
+<span class="lineno">   56 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">csFireDelegate</span></span></span>  :: CronFireDelegate
+<span class="lineno">   57 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">csClock</span></span></span>         :: IO UTCTime
+<span class="lineno">   58 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">csTickInterval</span></span></span>  :: Int
+<span class="lineno">   59 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">csStopSignal</span></span></span>    :: TVar Bool
+<span class="lineno">   60 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">csMaxConcurrent</span></span></span> :: Int
+<span class="lineno">   61 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">csNotifyHuman</span></span></span>   :: Text -&gt; IO ()
+<span class="lineno">   62 </span>  }
+<span class="lineno">   63 </span>
+<span class="lineno">   64 </span>startCronScheduler :: CronScheduler -&gt; IO ()
+<span class="lineno">   65 </span><span class="decl"><span class="nottickedoff">startCronScheduler scheduler = do</span>
+<span class="lineno">   66 </span><span class="spaces">  </span><span class="nottickedoff">stop &lt;- readTVarIO (csStopSignal scheduler)</span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="nottickedoff">unless stop $ do</span>
+<span class="lineno">   68 </span><span class="spaces">    </span><span class="nottickedoff">tick scheduler</span>
+<span class="lineno">   69 </span><span class="spaces">    </span><span class="nottickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">   70 </span><span class="spaces">    </span><span class="nottickedoff">threadDelay (untilNextTick (csTickInterval scheduler) now)</span>
+<span class="lineno">   71 </span><span class="spaces">    </span><span class="nottickedoff">startCronScheduler scheduler</span></span>
+<span class="lineno">   72 </span>
+<span class="lineno">   73 </span>tickMargin :: Int
+<span class="lineno">   74 </span><span class="decl"><span class="istickedoff">tickMargin = 50_000</span></span>
+<span class="lineno">   75 </span>
+<span class="lineno">   76 </span>untilNextTick :: Int -&gt; UTCTime -&gt; Int
+<span class="lineno">   77 </span><span class="decl"><span class="istickedoff">untilNextTick interval now =</span>
+<span class="lineno">   78 </span><span class="spaces">  </span><span class="istickedoff">let period = toInteger (max 1 interval) * 1_000_000</span>
+<span class="lineno">   79 </span><span class="spaces">      </span><span class="istickedoff">micros = floor (utcTimeToPOSIXSeconds now * 1_000_000) :: Integer</span>
+<span class="lineno">   80 </span><span class="spaces">  </span><span class="istickedoff">in fromInteger (period - micros `mod` period) + tickMargin</span></span>
+<span class="lineno">   81 </span>
+<span class="lineno">   82 </span>tick :: CronScheduler -&gt; IO ()
+<span class="lineno">   83 </span><span class="decl"><span class="istickedoff">tick scheduler = do</span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">now &lt;- csClock scheduler</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">jobs &lt;- csList (csStore scheduler) True</span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">mapM_ (fireIfDue scheduler now) jobs</span></span>
+<span class="lineno">   87 </span>
+<span class="lineno">   88 </span>fireIfDue :: CronScheduler -&gt; UTCTime -&gt; CronJob -&gt; IO ()
+<span class="lineno">   89 </span><span class="decl"><span class="istickedoff">fireIfDue scheduler now job = do</span>
+<span class="lineno">   90 </span><span class="spaces">  </span><span class="istickedoff">let refTime = fromMaybe (cjCreatedAt job) (cjLastFire job)</span>
+<span class="lineno">   91 </span><span class="spaces">  </span><span class="istickedoff">mNextFire &lt;- computeNextFire (cjSchedule job) (cjTimezone job) refTime</span>
+<span class="lineno">   92 </span><span class="spaces">  </span><span class="istickedoff">case mNextFire of</span>
+<span class="lineno">   93 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">pure ()</span></span>
+<span class="lineno">   94 </span><span class="spaces">    </span><span class="istickedoff">Just nextFire</span>
+<span class="lineno">   95 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlyfalse">nextFire &gt; now</span> -&gt; <span class="nottickedoff">pure ()</span></span>
+<span class="lineno">   96 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; do</span>
+<span class="lineno">   97 </span><span class="spaces">          </span><span class="istickedoff">runs &lt;- csListRuns (csStore scheduler) (cjId job) 1</span>
+<span class="lineno">   98 </span><span class="spaces">          </span><span class="istickedoff">case runs of</span>
+<span class="lineno">   99 </span><span class="spaces">            </span><span class="istickedoff">(r:_) | isRunActive now r -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  100 </span><span class="spaces">            </span><span class="istickedoff">_ -&gt; do</span>
+<span class="lineno">  101 </span><span class="spaces">              </span><span class="istickedoff">activeCount &lt;- countActiveRuns scheduler <span class="nottickedoff">now</span></span>
+<span class="lineno">  102 </span><span class="spaces">              </span><span class="istickedoff">when (activeCount &lt; csMaxConcurrent scheduler) $ do</span>
+<span class="lineno">  103 </span><span class="spaces">                </span><span class="istickedoff">fireJob scheduler now job</span></span>
+<span class="lineno">  104 </span>
+<span class="lineno">  105 </span>countActiveRuns :: CronScheduler -&gt; UTCTime -&gt; IO Int
+<span class="lineno">  106 </span><span class="decl"><span class="istickedoff">countActiveRuns scheduler now = do</span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">allJobs &lt;- csList (csStore scheduler) True</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">activeRuns &lt;- mapM countJobActive allJobs</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">pure (sum activeRuns)</span>
+<span class="lineno">  110 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  111 </span><span class="spaces">    </span><span class="istickedoff">countJobActive job = do</span>
+<span class="lineno">  112 </span><span class="spaces">      </span><span class="istickedoff">runs &lt;- csListRuns (csStore scheduler) (cjId job) 10</span>
+<span class="lineno">  113 </span><span class="spaces">      </span><span class="istickedoff">pure (length (filter (isRunActive <span class="nottickedoff">now</span>) runs))</span></span>
+<span class="lineno">  114 </span>
+<span class="lineno">  115 </span>fireJob :: CronScheduler -&gt; UTCTime -&gt; CronJob -&gt; IO ()
+<span class="lineno">  116 </span><span class="decl"><span class="istickedoff">fireJob scheduler now job = do</span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">let jid = cjId job</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">let pendingRun = CronRun</span>
+<span class="lineno">  119 </span><span class="spaces">        </span><span class="istickedoff">{ crJobId = jid</span>
+<span class="lineno">  120 </span><span class="spaces">        </span><span class="istickedoff">, crSessionId = &quot;&quot;</span>
+<span class="lineno">  121 </span><span class="spaces">        </span><span class="istickedoff">, crStartedAt = now</span>
+<span class="lineno">  122 </span><span class="spaces">        </span><span class="istickedoff">, crEndedAt = Nothing</span>
+<span class="lineno">  123 </span><span class="spaces">        </span><span class="istickedoff">, crStatus = CrPending</span>
+<span class="lineno">  124 </span><span class="spaces">        </span><span class="istickedoff">, crError = Nothing</span>
+<span class="lineno">  125 </span><span class="spaces">        </span><span class="istickedoff">}</span>
+<span class="lineno">  126 </span><span class="spaces">  </span><span class="istickedoff">csRecordRun (csStore scheduler) jid pendingRun</span>
+<span class="lineno">  127 </span><span class="spaces">  </span><span class="istickedoff">eResult &lt;- csFireDelegate scheduler job</span>
+<span class="lineno">  128 </span><span class="spaces">  </span><span class="istickedoff">case eResult of</span>
+<span class="lineno">  129 </span><span class="spaces">    </span><span class="istickedoff">Left err -&gt; do</span>
+<span class="lineno">  130 </span><span class="spaces">      </span><span class="istickedoff">csUpdateRun (csStore scheduler) jid</span>
+<span class="lineno">  131 </span><span class="spaces">        </span><span class="istickedoff">(applyRunOutcome <span class="nottickedoff">now</span> (Left <span class="nottickedoff">err</span>))</span>
+<span class="lineno">  132 </span><span class="spaces">      </span><span class="istickedoff">checkAutoDisable (csStore scheduler) (csNotifyHuman scheduler) now job</span>
+<span class="lineno">  133 </span><span class="spaces">    </span><span class="istickedoff">Right sessionId -&gt; do</span>
+<span class="lineno">  134 </span><span class="spaces">      </span><span class="istickedoff">csUpdateRun (csStore scheduler) jid</span>
+<span class="lineno">  135 </span><span class="spaces">        </span><span class="istickedoff">(markRunning (SCT.sessionIdText sessionId) <span class="nottickedoff">now</span>)</span>
+<span class="lineno">  136 </span><span class="spaces">      </span><span class="istickedoff">updateJobAfterFire scheduler now job</span>
+<span class="lineno">  137 </span><span class="spaces">      </span><span class="istickedoff">when (cjOneShot job) $ do</span>
+<span class="lineno">  138 </span><span class="spaces">        </span><span class="istickedoff">now' &lt;- csClock scheduler</span>
+<span class="lineno">  139 </span><span class="spaces">        </span><span class="istickedoff">void $ csModify (csStore scheduler) jid $ \j -&gt; j { cjEnabled = False, cjUpdatedAt = now' }</span></span>
+<span class="lineno">  140 </span>
+<span class="lineno">  141 </span>isRunActive :: UTCTime -&gt; CronRun -&gt; Bool
+<span class="lineno">  142 </span><span class="decl"><span class="istickedoff">isRunActive now r =</span>
+<span class="lineno">  143 </span><span class="spaces">  </span><span class="istickedoff">(crStatus r == CrPending || crStatus r == CrRunning)</span>
+<span class="lineno">  144 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; diffUTCTime now (crStartedAt r) &lt; fromIntegral cronStaleAfterSeconds</span></span>
+<span class="lineno">  145 </span>
+<span class="lineno">  146 </span>cronStaleAfterSeconds :: Int64
+<span class="lineno">  147 </span><span class="decl"><span class="istickedoff">cronStaleAfterSeconds = 6 * 60 * 60</span></span>
+<span class="lineno">  148 </span>
+<span class="lineno">  149 </span>applyRunOutcome :: UTCTime -&gt; Either Text () -&gt; CronRun -&gt; CronRun
+<span class="lineno">  150 </span><span class="decl"><span class="istickedoff">applyRunOutcome now outcome r</span>
+<span class="lineno">  151 </span><span class="spaces">  </span><span class="istickedoff">| isTerminal (crStatus r) = r</span>
+<span class="lineno">  152 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = case outcome of</span>
+<span class="lineno">  153 </span><span class="spaces">      </span><span class="istickedoff">Right () -&gt; r { crStatus = CrCompleted, crEndedAt = Just now }</span>
+<span class="lineno">  154 </span><span class="spaces">      </span><span class="istickedoff">Left e   -&gt; r { crStatus = CrFailed, crEndedAt = Just now, crError = Just e }</span></span>
+<span class="lineno">  155 </span>
+<span class="lineno">  156 </span>-- | Stamp the session id and move @Pending -&gt; Running@. Leaves a terminal row
+<span class="lineno">  157 </span>-- alone: a completion can arrive before the delegate returns, and the late
+<span class="lineno">  158 </span>-- &quot;Running&quot; write must not overwrite it.
+<span class="lineno">  159 </span>markRunning :: Text -&gt; UTCTime -&gt; CronRun -&gt; CronRun
+<span class="lineno">  160 </span><span class="decl"><span class="istickedoff">markRunning sid _now r</span>
+<span class="lineno">  161 </span><span class="spaces">  </span><span class="istickedoff">| isTerminal (crStatus r) = r</span>
+<span class="lineno">  162 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = r { crSessionId = sid, crStatus = CrRunning }</span></span>
+<span class="lineno">  163 </span>
+<span class="lineno">  164 </span>isTerminal :: CronRunStatus -&gt; Bool
+<span class="lineno">  165 </span><span class="decl"><span class="istickedoff">isTerminal CrCompleted = True</span>
+<span class="lineno">  166 </span><span class="spaces"></span><span class="istickedoff">isTerminal CrFailed    = True</span>
+<span class="lineno">  167 </span><span class="spaces"></span><span class="istickedoff">isTerminal _           = False</span></span>
+<span class="lineno">  168 </span>
+<span class="lineno">  169 </span>reconcileStaleRuns :: CronStore -&gt; UTCTime -&gt; IO Int
+<span class="lineno">  170 </span><span class="decl"><span class="istickedoff">reconcileStaleRuns store now = do</span>
+<span class="lineno">  171 </span><span class="spaces">  </span><span class="istickedoff">jobs &lt;- csList store False</span>
+<span class="lineno">  172 </span><span class="spaces">  </span><span class="istickedoff">counts &lt;- mapM (reconcileJob store <span class="nottickedoff">now</span>) jobs</span>
+<span class="lineno">  173 </span><span class="spaces">  </span><span class="istickedoff">pure (sum counts)</span></span>
+<span class="lineno">  174 </span>
+<span class="lineno">  175 </span>reconcileJob :: CronStore -&gt; UTCTime -&gt; CronJob -&gt; IO Int
+<span class="lineno">  176 </span><span class="decl"><span class="istickedoff">reconcileJob store now job = do</span>
+<span class="lineno">  177 </span><span class="spaces">  </span><span class="istickedoff">runs &lt;- csListRuns store (cjId job) maxRetainedRuns</span>
+<span class="lineno">  178 </span><span class="spaces">  </span><span class="istickedoff">let stale = length (filter isStillActive runs)</span>
+<span class="lineno">  179 </span><span class="spaces">  </span><span class="istickedoff">when (stale &gt; 0) $</span>
+<span class="lineno">  180 </span><span class="spaces">    </span><span class="istickedoff">csUpdateRun store (cjId job) (applyRunOutcome <span class="nottickedoff">now</span> (Left <span class="nottickedoff">reconcileMessage</span>))</span>
+<span class="lineno">  181 </span><span class="spaces">  </span><span class="istickedoff">pure stale</span>
+<span class="lineno">  182 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  183 </span><span class="spaces">    </span><span class="istickedoff">isStillActive r = crStatus r == CrPending || crStatus r == CrRunning</span></span>
+<span class="lineno">  184 </span>
+<span class="lineno">  185 </span>maxRetainedRuns :: Int
+<span class="lineno">  186 </span><span class="decl"><span class="istickedoff">maxRetainedRuns = 100</span></span>
+<span class="lineno">  187 </span>
+<span class="lineno">  188 </span>reconcileMessage :: Text
+<span class="lineno">  189 </span><span class="decl"><span class="nottickedoff">reconcileMessage =</span>
+<span class="lineno">  190 </span><span class="spaces">  </span><span class="nottickedoff">&quot;reconciled at startup: run did not complete before the previous process exited&quot;</span></span>
+<span class="lineno">  191 </span>
+<span class="lineno">  192 </span>updateJobAfterFire :: CronScheduler -&gt; UTCTime -&gt; CronJob -&gt; IO ()
+<span class="lineno">  193 </span><span class="decl"><span class="istickedoff">updateJobAfterFire scheduler now job =</span>
+<span class="lineno">  194 </span><span class="spaces">  </span><span class="istickedoff">void $ csModify (csStore scheduler) (cjId job) $ \j -&gt; j</span>
+<span class="lineno">  195 </span><span class="spaces">    </span><span class="istickedoff">{ cjLastFire = Just now</span>
+<span class="lineno">  196 </span><span class="spaces">    </span><span class="istickedoff">, cjRunCount = cjRunCount j + 1</span>
+<span class="lineno">  197 </span><span class="spaces">    </span><span class="istickedoff">, cjUpdatedAt = now</span>
+<span class="lineno">  198 </span><span class="spaces">    </span><span class="istickedoff">}</span></span>
+<span class="lineno">  199 </span>
+<span class="lineno">  200 </span>checkAutoDisable :: CronStore -&gt; (Text -&gt; IO ()) -&gt; UTCTime -&gt; CronJob -&gt; IO ()
+<span class="lineno">  201 </span><span class="decl"><span class="istickedoff">checkAutoDisable store notifyHuman now job = do</span>
+<span class="lineno">  202 </span><span class="spaces">  </span><span class="istickedoff">runs &lt;- csListRuns store (cjId job) maxConsecutiveFailures</span>
+<span class="lineno">  203 </span><span class="spaces">  </span><span class="istickedoff">let recentFailures = length (filter (\r -&gt; crStatus r == CrFailed) runs)</span>
+<span class="lineno">  204 </span><span class="spaces">  </span><span class="istickedoff">when (recentFailures &gt;= maxConsecutiveFailures) $ do</span>
+<span class="lineno">  205 </span><span class="spaces">    </span><span class="istickedoff">void $ csModify store (cjId job) $ \j -&gt; j</span>
+<span class="lineno">  206 </span><span class="spaces">      </span><span class="istickedoff">{ cjEnabled = False</span>
+<span class="lineno">  207 </span><span class="spaces">      </span><span class="istickedoff">, cjUpdatedAt = now</span>
+<span class="lineno">  208 </span><span class="spaces">      </span><span class="istickedoff">, cjConsecutiveFailures = recentFailures</span>
+<span class="lineno">  209 </span><span class="spaces">      </span><span class="istickedoff">}</span>
+<span class="lineno">  210 </span><span class="spaces">    </span><span class="istickedoff">notifyHuman</span>
+<span class="lineno">  211 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">(&quot;cron job '&quot; &lt;&gt; cjName job &lt;&gt; &quot;' (id: &quot; &lt;&gt; cronJobIdText (cjId job)</span></span>
+<span class="lineno">  212 </span><span class="spaces">       </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;) auto-disabled after &quot; &lt;&gt; T.pack (show maxConsecutiveFailures) &lt;&gt; &quot; consecutive failures&quot;)</span></span></span>
+
+</pre>
+</body>
+</html>

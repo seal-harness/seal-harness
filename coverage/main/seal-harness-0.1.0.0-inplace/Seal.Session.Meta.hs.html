@@ -1,0 +1,154 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Session.Meta
+<span class="lineno">    3 </span>  ( SessionMeta (..)
+<span class="lineno">    4 </span>  , MetaLookup (..)
+<span class="lineno">    5 </span>  , readSessionMeta
+<span class="lineno">    6 </span>  , readSessionMetaDetailed
+<span class="lineno">    7 </span>  ) where
+<span class="lineno">    8 </span>
+<span class="lineno">    9 </span>import Data.Aeson
+<span class="lineno">   10 </span>  ( FromJSON (..), ToJSON (..), object, withObject, (.:), (.:?), (.!=), (.=) )
+<span class="lineno">   11 </span>import Data.Aeson.Types (Parser)
+<span class="lineno">   12 </span>import Data.Text (Text)
+<span class="lineno">   13 </span>import Data.Time (UTCTime)
+<span class="lineno">   14 </span>import System.Directory (doesFileExist)
+<span class="lineno">   15 </span>import System.FilePath ((&lt;/&gt;))
+<span class="lineno">   16 </span>
+<span class="lineno">   17 </span>import Seal.Agent.Def.Types (AgentDefId (..))
+<span class="lineno">   18 </span>import Seal.Config.Machines (MachineName, localMachineName, machineNameText, mkMachineName)
+<span class="lineno">   19 </span>
+<span class="lineno">   20 </span>import Data.Text qualified as T
+<span class="lineno">   21 </span>
+<span class="lineno">   22 </span>import Seal.Config.Paths
+<span class="lineno">   23 </span>  ( SealPaths, SessionLocation (..), locateSession, sessionDir, sessionMetaPath )
+<span class="lineno">   24 </span>import Seal.Core.Types (SessionId)
+<span class="lineno">   25 </span>import Seal.Util.StrictIO (decodeFileStrict)
+<span class="lineno">   26 </span>
+<span class="lineno">   27 </span>data MetaLookup
+<span class="lineno">   28 </span>  = MetaFound SessionMeta
+<span class="lineno">   29 </span>  | MetaMissing
+<span class="lineno">   30 </span>  | MetaUnreadable Text
+<span class="lineno">   31 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   32 </span>
+<span class="lineno">   33 </span>readSessionMetaDetailed :: SealPaths -&gt; SessionId -&gt; IO MetaLookup
+<span class="lineno">   34 </span><span class="decl"><span class="istickedoff">readSessionMetaDetailed paths sid = do</span>
+<span class="lineno">   35 </span><span class="spaces">  </span><span class="istickedoff">let top = sessionMetaPath paths sid</span>
+<span class="lineno">   36 </span><span class="spaces">  </span><span class="istickedoff">topExists &lt;- doesFileExist top</span>
+<span class="lineno">   37 </span><span class="spaces">  </span><span class="istickedoff">mDir &lt;- if topExists</span>
+<span class="lineno">   38 </span><span class="spaces">            </span><span class="istickedoff">then pure (Just (sessionDir paths sid))</span>
+<span class="lineno">   39 </span><span class="spaces">            </span><span class="istickedoff">else do</span>
+<span class="lineno">   40 </span><span class="spaces">              </span><span class="istickedoff">loc &lt;- locateSession paths sid</span>
+<span class="lineno">   41 </span><span class="spaces">              </span><span class="istickedoff">pure $ case loc of</span>
+<span class="lineno">   42 </span><span class="spaces">                </span><span class="istickedoff">Located d      -&gt; Just d</span>
+<span class="lineno">   43 </span><span class="spaces">                </span><span class="istickedoff">NotFound       -&gt; Nothing</span>
+<span class="lineno">   44 </span><span class="spaces">                </span><span class="istickedoff">LookupFailed _ -&gt; Nothing</span>
+<span class="lineno">   45 </span><span class="spaces">  </span><span class="istickedoff">case mDir of</span>
+<span class="lineno">   46 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure MetaMissing</span>
+<span class="lineno">   47 </span><span class="spaces">    </span><span class="istickedoff">Just d  -&gt; do</span>
+<span class="lineno">   48 </span><span class="spaces">      </span><span class="istickedoff">let mp = d &lt;/&gt; &quot;session.json&quot;</span>
+<span class="lineno">   49 </span><span class="spaces">      </span><span class="istickedoff">exists &lt;- doesFileExist mp</span>
+<span class="lineno">   50 </span><span class="spaces">      </span><span class="istickedoff">if not exists</span>
+<span class="lineno">   51 </span><span class="spaces">        </span><span class="istickedoff">then pure MetaMissing</span>
+<span class="lineno">   52 </span><span class="spaces">        </span><span class="istickedoff">else do</span>
+<span class="lineno">   53 </span><span class="spaces">          </span><span class="istickedoff">m &lt;- decodeFileStrict mp</span>
+<span class="lineno">   54 </span><span class="spaces">          </span><span class="istickedoff">pure $ case m of</span>
+<span class="lineno">   55 </span><span class="spaces">            </span><span class="istickedoff">Just meta -&gt; MetaFound meta</span>
+<span class="lineno">   56 </span><span class="spaces">            </span><span class="istickedoff">Nothing   -&gt; MetaUnreadable <span class="nottickedoff">(T.pack (&quot;could not decode &quot; &lt;&gt; mp))</span></span></span>
+<span class="lineno">   57 </span>
+<span class="lineno">   58 </span>readSessionMeta :: SealPaths -&gt; SessionId -&gt; IO (Maybe SessionMeta)
+<span class="lineno">   59 </span><span class="decl"><span class="istickedoff">readSessionMeta paths sid = do</span>
+<span class="lineno">   60 </span><span class="spaces">  </span><span class="istickedoff">r &lt;- readSessionMetaDetailed paths sid</span>
+<span class="lineno">   61 </span><span class="spaces">  </span><span class="istickedoff">pure $ case r of</span>
+<span class="lineno">   62 </span><span class="spaces">    </span><span class="istickedoff">MetaFound m -&gt; Just m</span>
+<span class="lineno">   63 </span><span class="spaces">    </span><span class="istickedoff">_           -&gt; Nothing</span></span>
+<span class="lineno">   64 </span>
+<span class="lineno">   65 </span>data SessionMeta = SessionMeta
+<span class="lineno">   66 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">smId</span></span></span>         :: SessionId
+<span class="lineno">   67 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smProvider</span></span></span>   :: Text
+<span class="lineno">   68 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smModel</span></span></span>      :: Text
+<span class="lineno">   69 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smChannel</span></span></span>    :: Text
+<span class="lineno">   70 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smParent</span></span></span>     :: !(Maybe SessionId)
+<span class="lineno">   71 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smAgent</span></span></span>      :: Maybe AgentDefId
+<span class="lineno">   72 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smSystemOverride</span></span></span> :: Maybe Text
+<span class="lineno">   73 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smAgentName</span></span></span> :: Maybe Text
+<span class="lineno">   74 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smDescription</span></span></span> :: Maybe Text
+<span class="lineno">   75 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smSealFrontMatter</span></span></span> :: Bool
+<span class="lineno">   76 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smRepoUrl</span></span></span> :: Maybe Text
+<span class="lineno">   77 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smMachine</span></span></span> :: Maybe MachineName
+<span class="lineno">   78 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smRepoBranch</span></span></span> :: Maybe Text
+<span class="lineno">   79 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smBranchedFrom</span></span></span> :: Maybe SessionId
+<span class="lineno">   80 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smCreatedAt</span></span></span>  :: UTCTime
+<span class="lineno">   81 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smLastActive</span></span></span> :: UTCTime
+<span class="lineno">   82 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smAgentChosen</span></span></span> :: Bool
+<span class="lineno">   83 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">smModelChosen</span></span></span> :: Bool
+<span class="lineno">   84 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   85 </span>
+<span class="lineno">   86 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON SessionMeta</span></span></span></span></span></span></span></span> where
+<span class="lineno">   87 </span>  <span class="decl"><span class="istickedoff">toJSON m = object</span>
+<span class="lineno">   88 </span><span class="spaces">    </span><span class="istickedoff">[ &quot;id&quot;          .= smId m</span>
+<span class="lineno">   89 </span><span class="spaces">    </span><span class="istickedoff">, &quot;provider&quot;    .= smProvider m</span>
+<span class="lineno">   90 </span><span class="spaces">    </span><span class="istickedoff">, &quot;model&quot;       .= smModel m</span>
+<span class="lineno">   91 </span><span class="spaces">    </span><span class="istickedoff">, &quot;channel&quot;     .= smChannel m</span>
+<span class="lineno">   92 </span><span class="spaces">    </span><span class="istickedoff">, &quot;parent&quot;      .= smParent m</span>
+<span class="lineno">   93 </span><span class="spaces">    </span><span class="istickedoff">, &quot;agent&quot;       .= smAgent m</span>
+<span class="lineno">   94 </span><span class="spaces">    </span><span class="istickedoff">, &quot;system_override&quot; .= smSystemOverride m</span>
+<span class="lineno">   95 </span><span class="spaces">    </span><span class="istickedoff">, &quot;agent_name&quot;  .= smAgentName m</span>
+<span class="lineno">   96 </span><span class="spaces">    </span><span class="istickedoff">, &quot;description&quot; .= smDescription m</span>
+<span class="lineno">   97 </span><span class="spaces">    </span><span class="istickedoff">, &quot;seal_front_matter&quot; .= smSealFrontMatter m</span>
+<span class="lineno">   98 </span><span class="spaces">    </span><span class="istickedoff">, &quot;repo_url&quot;    .= smRepoUrl m</span>
+<span class="lineno">   99 </span><span class="spaces">    </span><span class="istickedoff">, &quot;machine&quot;     .= (machineNameText &lt;$&gt; smMachine m)</span>
+<span class="lineno">  100 </span><span class="spaces">    </span><span class="istickedoff">, &quot;repo_branch&quot; .= smRepoBranch m</span>
+<span class="lineno">  101 </span><span class="spaces">    </span><span class="istickedoff">, &quot;branched_from&quot; .= smBranchedFrom m</span>
+<span class="lineno">  102 </span><span class="spaces">    </span><span class="istickedoff">, &quot;created_at&quot;  .= smCreatedAt m</span>
+<span class="lineno">  103 </span><span class="spaces">    </span><span class="istickedoff">, &quot;last_active&quot; .= smLastActive m</span>
+<span class="lineno">  104 </span><span class="spaces">    </span><span class="istickedoff">, &quot;agent_chosen&quot; .= smAgentChosen m</span>
+<span class="lineno">  105 </span><span class="spaces">    </span><span class="istickedoff">, &quot;model_chosen&quot; .= smModelChosen m</span>
+<span class="lineno">  106 </span><span class="spaces">    </span><span class="istickedoff">]</span></span>
+<span class="lineno">  107 </span>
+<span class="lineno">  108 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON SessionMeta</span></span></span></span> where
+<span class="lineno">  109 </span>  <span class="decl"><span class="istickedoff">parseJSON = withObject <span class="nottickedoff">&quot;SessionMeta&quot;</span> $ \o -&gt; SessionMeta</span>
+<span class="lineno">  110 </span><span class="spaces">    </span><span class="istickedoff">&lt;$&gt; o .:  &quot;id&quot;</span>
+<span class="lineno">  111 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:  &quot;provider&quot;</span>
+<span class="lineno">  112 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:  &quot;model&quot;</span>
+<span class="lineno">  113 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;channel&quot; .!= &quot;cli&quot;</span>
+<span class="lineno">  114 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;parent&quot;</span>
+<span class="lineno">  115 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;agent&quot;</span>
+<span class="lineno">  116 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;system_override&quot;</span>
+<span class="lineno">  117 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;agent_name&quot;</span>
+<span class="lineno">  118 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;description&quot;</span>
+<span class="lineno">  119 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;seal_front_matter&quot; .!= True</span>
+<span class="lineno">  120 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;repo_url&quot;</span>
+<span class="lineno">  121 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; fmap (&gt;&gt;= machineOf) (o .:? &quot;machine&quot; :: Parser (Maybe Text))</span>
+<span class="lineno">  122 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;repo_branch&quot;</span>
+<span class="lineno">  123 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;branched_from&quot;</span>
+<span class="lineno">  124 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:  &quot;created_at&quot;</span>
+<span class="lineno">  125 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:  &quot;last_active&quot;</span>
+<span class="lineno">  126 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;agent_chosen&quot; .!= False</span>
+<span class="lineno">  127 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;model_chosen&quot; .!= False</span>
+<span class="lineno">  128 </span><span class="spaces">    </span><span class="istickedoff">where</span>
+<span class="lineno">  129 </span><span class="spaces">      </span><span class="istickedoff">machineOf t</span>
+<span class="lineno">  130 </span><span class="spaces">        </span><span class="istickedoff">| t == machineNameText localMachineName = Just localMachineName</span>
+<span class="lineno">  131 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = either <span class="nottickedoff">(const Nothing)</span> Just (mkMachineName t)</span></span>
+
+</pre>
+</body>
+</html>

@@ -1,0 +1,161 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Session.Lock
+<span class="lineno">    3 </span>  ( SessionLocks
+<span class="lineno">    4 </span>  , newSessionLocks
+<span class="lineno">    5 </span>  , withSessionLock
+<span class="lineno">    6 </span>  , tryWithSessionLock
+<span class="lineno">    7 </span>  , sessionTurnInFlight
+<span class="lineno">    8 </span>  , ReplyRegistry
+<span class="lineno">    9 </span>  , newReplyRegistry
+<span class="lineno">   10 </span>  , replySubscribe
+<span class="lineno">   11 </span>  , replyFanout
+<span class="lineno">   12 </span>  , replyFanoutMessage
+<span class="lineno">   13 </span>  , replySubscriberCount
+<span class="lineno">   14 </span>  , replyIsSubscribed
+<span class="lineno">   15 </span>  ) where
+<span class="lineno">   16 </span>
+<span class="lineno">   17 </span>import Control.Concurrent.MVar
+<span class="lineno">   18 </span>  ( MVar, newMVar, putMVar, tryReadMVar, tryTakeMVar, withMVar )
+<span class="lineno">   19 </span>import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, readTVarIO, writeTVar)
+<span class="lineno">   20 </span>import Control.Exception (IOException, catch, finally, mask)
+<span class="lineno">   21 </span>import Data.Foldable (for_)
+<span class="lineno">   22 </span>import Data.Map.Strict (Map)
+<span class="lineno">   23 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   24 </span>import Data.Maybe (isNothing)
+<span class="lineno">   25 </span>import Data.Text (Text)
+<span class="lineno">   26 </span>import Data.Text qualified as T
+<span class="lineno">   27 </span>
+<span class="lineno">   28 </span>import Katip (Severity (..), ls)
+<span class="lineno">   29 </span>import Seal.Core.Types (SessionId)
+<span class="lineno">   30 </span>import Seal.Handles.Channel (ChannelHandle (..))
+<span class="lineno">   31 </span>import Seal.Logging.Global (globalLogIO)
+<span class="lineno">   32 </span>
+<span class="lineno">   33 </span>newtype SessionLocks = SessionLocks (TVar (Map SessionId (MVar ())))
+<span class="lineno">   34 </span>
+<span class="lineno">   35 </span>newSessionLocks :: IO SessionLocks
+<span class="lineno">   36 </span><span class="decl"><span class="istickedoff">newSessionLocks = SessionLocks &lt;$&gt; newTVarIO Map.empty</span></span>
+<span class="lineno">   37 </span>
+<span class="lineno">   38 </span>withSessionLock :: SessionLocks -&gt; SessionId -&gt; IO a -&gt; IO a
+<span class="lineno">   39 </span><span class="decl"><span class="istickedoff">withSessionLock locks sid action = do</span>
+<span class="lineno">   40 </span><span class="spaces">  </span><span class="istickedoff">lock &lt;- sessionLock locks sid</span>
+<span class="lineno">   41 </span><span class="spaces">  </span><span class="istickedoff">withMVar lock (const action)</span></span>
+<span class="lineno">   42 </span>
+<span class="lineno">   43 </span>-- | Run the action under the session's lock only if the lock is free right
+<span class="lineno">   44 </span>-- now; 'Nothing' (and the action never runs) while a turn holds it. Used by
+<span class="lineno">   45 </span>-- writers that must not add entries beside a running turn. The lock is
+<span class="lineno">   46 </span>-- released when the action returns or throws.
+<span class="lineno">   47 </span>tryWithSessionLock :: SessionLocks -&gt; SessionId -&gt; IO a -&gt; IO (Maybe a)
+<span class="lineno">   48 </span><span class="decl"><span class="istickedoff">tryWithSessionLock locks sid action = do</span>
+<span class="lineno">   49 </span><span class="spaces">  </span><span class="istickedoff">lock &lt;- sessionLock locks sid</span>
+<span class="lineno">   50 </span><span class="spaces">  </span><span class="istickedoff">mask $ \restore -&gt; do</span>
+<span class="lineno">   51 </span><span class="spaces">    </span><span class="istickedoff">got &lt;- tryTakeMVar lock</span>
+<span class="lineno">   52 </span><span class="spaces">    </span><span class="istickedoff">case got of</span>
+<span class="lineno">   53 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; pure Nothing</span>
+<span class="lineno">   54 </span><span class="spaces">      </span><span class="istickedoff">Just () -&gt; (Just &lt;$&gt; restore action) `finally` putMVar lock ()</span></span>
+<span class="lineno">   55 </span>
+<span class="lineno">   56 </span>sessionLock :: SessionLocks -&gt; SessionId -&gt; IO (MVar ())
+<span class="lineno">   57 </span><span class="decl"><span class="istickedoff">sessionLock (SessionLocks tv) sid = do</span>
+<span class="lineno">   58 </span><span class="spaces">  </span><span class="istickedoff">m &lt;- readTVarIO tv</span>
+<span class="lineno">   59 </span><span class="spaces">  </span><span class="istickedoff">case Map.lookup sid m of</span>
+<span class="lineno">   60 </span><span class="spaces">    </span><span class="istickedoff">Just l  -&gt; pure l</span>
+<span class="lineno">   61 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">   62 </span><span class="spaces">      </span><span class="istickedoff">l &lt;- newMVar ()</span>
+<span class="lineno">   63 </span><span class="spaces">      </span><span class="istickedoff">atomically $ do</span>
+<span class="lineno">   64 </span><span class="spaces">        </span><span class="istickedoff">m' &lt;- readTVar tv</span>
+<span class="lineno">   65 </span><span class="spaces">        </span><span class="istickedoff">case Map.lookup sid m' of</span>
+<span class="lineno">   66 </span><span class="spaces">          </span><span class="istickedoff">Just existing -&gt; <span class="nottickedoff">pure existing</span></span>
+<span class="lineno">   67 </span><span class="spaces">          </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">   68 </span><span class="spaces">            </span><span class="istickedoff">writeTVar tv (Map.insert sid l m')</span>
+<span class="lineno">   69 </span><span class="spaces">            </span><span class="istickedoff">pure l</span></span>
+<span class="lineno">   70 </span>
+<span class="lineno">   71 </span>sessionTurnInFlight :: SessionLocks -&gt; SessionId -&gt; IO Bool
+<span class="lineno">   72 </span><span class="decl"><span class="istickedoff">sessionTurnInFlight (SessionLocks tv) sid = do</span>
+<span class="lineno">   73 </span><span class="spaces">  </span><span class="istickedoff">m &lt;- readTVarIO tv</span>
+<span class="lineno">   74 </span><span class="spaces">  </span><span class="istickedoff">case Map.lookup sid m of</span>
+<span class="lineno">   75 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure False</span>
+<span class="lineno">   76 </span><span class="spaces">    </span><span class="istickedoff">Just lock -&gt; do</span>
+<span class="lineno">   77 </span><span class="spaces">      </span><span class="istickedoff">mFilled &lt;- tryReadMVar lock</span>
+<span class="lineno">   78 </span><span class="spaces">      </span><span class="istickedoff">pure (isNothing mFilled)</span></span>
+<span class="lineno">   79 </span>
+<span class="lineno">   80 </span>data ReplySink = ReplySink
+<span class="lineno">   81 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">rsHandle</span></span></span> :: ChannelHandle
+<span class="lineno">   82 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rsLabel</span></span></span>  :: Text
+<span class="lineno">   83 </span>  }
+<span class="lineno">   84 </span>
+<span class="lineno">   85 </span>newtype ReplyRegistry = ReplyRegistry (TVar (Map SessionId [ReplySink]))
+<span class="lineno">   86 </span>
+<span class="lineno">   87 </span>newReplyRegistry :: IO ReplyRegistry
+<span class="lineno">   88 </span><span class="decl"><span class="istickedoff">newReplyRegistry = ReplyRegistry &lt;$&gt; newTVarIO Map.empty</span></span>
+<span class="lineno">   89 </span>
+<span class="lineno">   90 </span>replySubscribe
+<span class="lineno">   91 </span>  :: ReplyRegistry -&gt; ChannelHandle -&gt; SessionId
+<span class="lineno">   92 </span>  -&gt; IO ()
+<span class="lineno">   93 </span><span class="decl"><span class="istickedoff">replySubscribe (ReplyRegistry tv) h sid = do</span>
+<span class="lineno">   94 </span><span class="spaces">  </span><span class="istickedoff">let sink = ReplySink h (chLabel h)</span>
+<span class="lineno">   95 </span><span class="spaces">  </span><span class="istickedoff">atomically $ do</span>
+<span class="lineno">   96 </span><span class="spaces">    </span><span class="istickedoff">m &lt;- readTVar tv</span>
+<span class="lineno">   97 </span><span class="spaces">    </span><span class="istickedoff">-- Remove any existing sink with the same channel label from ALL</span>
+<span class="lineno">   98 </span><span class="spaces">    </span><span class="istickedoff">-- other sessions first (at-most-one-session-per-handle invariant).</span>
+<span class="lineno">   99 </span><span class="spaces">    </span><span class="istickedoff">let m' = Map.map (filter (\s -&gt; rsLabel s /= rsLabel sink)) m</span>
+<span class="lineno">  100 </span><span class="spaces">        </span><span class="istickedoff">sinks = Map.findWithDefault [] sid m'</span>
+<span class="lineno">  101 </span><span class="spaces">        </span><span class="istickedoff">sinks' = sink : filter (\s -&gt; rsLabel s /= rsLabel sink) sinks</span>
+<span class="lineno">  102 </span><span class="spaces">    </span><span class="istickedoff">writeTVar tv (Map.insert sid sinks' (Map.filter (not . null) m'))</span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="istickedoff">pure <span class="nottickedoff">()</span></span></span>
+<span class="lineno">  104 </span>
+<span class="lineno">  105 </span>replyFanout :: ReplyRegistry -&gt; SessionId -&gt; Text -&gt; IO ()
+<span class="lineno">  106 </span><span class="decl"><span class="istickedoff">replyFanout (ReplyRegistry tv) sid text = do</span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">m &lt;- readTVarIO tv</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">for_ (Map.lookup sid m) $ \sinks -&gt;</span>
+<span class="lineno">  109 </span><span class="spaces">    </span><span class="istickedoff">mapM_ (\sink -&gt; safeSend (rsHandle sink) text) sinks</span>
+<span class="lineno">  110 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  111 </span><span class="spaces">    </span><span class="istickedoff">safeSend h t = chSend h t `catch` <span class="nottickedoff">\e -&gt;</span></span>
+<span class="lineno">  112 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">globalLogIO WarningS (&quot;reply fanout: send failed: &quot; &lt;&gt; ls (T.pack (show (e :: IOException))))</span></span></span>
+<span class="lineno">  113 </span>
+<span class="lineno">  114 </span>replyFanoutMessage
+<span class="lineno">  115 </span>  :: ReplyRegistry -&gt; SessionId -&gt; Text -&gt; Text -&gt; IO ()
+<span class="lineno">  116 </span><span class="decl"><span class="istickedoff">replyFanoutMessage (ReplyRegistry tv) sid senderLabel text = do</span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">m &lt;- readTVarIO tv</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">for_ (Map.lookup sid m) $ \sinks -&gt;</span>
+<span class="lineno">  119 </span><span class="spaces">    </span><span class="istickedoff">mapM_ (\sink -&gt;</span>
+<span class="lineno">  120 </span><span class="spaces">      </span><span class="istickedoff">if rsLabel sink == senderLabel</span>
+<span class="lineno">  121 </span><span class="spaces">        </span><span class="istickedoff">then pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  122 </span><span class="spaces">        </span><span class="istickedoff">else safeSend (rsHandle sink) (&quot;[&quot; &lt;&gt; senderLabel &lt;&gt; &quot;] &quot; &lt;&gt; text))</span>
+<span class="lineno">  123 </span><span class="spaces">      </span><span class="istickedoff">sinks</span>
+<span class="lineno">  124 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  125 </span><span class="spaces">    </span><span class="istickedoff">safeSend h t = chSend h t `catch` <span class="nottickedoff">\e -&gt;</span></span>
+<span class="lineno">  126 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">globalLogIO WarningS (&quot;message fanout: send failed: &quot; &lt;&gt; ls (T.pack (show (e :: IOException))))</span></span></span>
+<span class="lineno">  127 </span>
+<span class="lineno">  128 </span>replySubscriberCount :: ReplyRegistry -&gt; SessionId -&gt; IO Int
+<span class="lineno">  129 </span><span class="decl"><span class="istickedoff">replySubscriberCount (ReplyRegistry tv) sid =</span>
+<span class="lineno">  130 </span><span class="spaces">  </span><span class="istickedoff">maybe 0 length . Map.lookup sid &lt;$&gt; readTVarIO tv</span></span>
+<span class="lineno">  131 </span>
+<span class="lineno">  132 </span>replyIsSubscribed :: ReplyRegistry -&gt; Text -&gt; SessionId -&gt; IO Bool
+<span class="lineno">  133 </span><span class="decl"><span class="istickedoff">replyIsSubscribed (ReplyRegistry tv) label sid = do</span>
+<span class="lineno">  134 </span><span class="spaces">  </span><span class="istickedoff">m &lt;- readTVarIO tv</span>
+<span class="lineno">  135 </span><span class="spaces">  </span><span class="istickedoff">case Map.lookup sid m of</span>
+<span class="lineno">  136 </span><span class="spaces">    </span><span class="istickedoff">Nothing  -&gt; pure False</span>
+<span class="lineno">  137 </span><span class="spaces">    </span><span class="istickedoff">Just sinks -&gt; pure (any (\s -&gt; rsLabel s == label) sinks)</span></span>
+<span class="lineno">  138 </span>
+
+</pre>
+</body>
+</html>

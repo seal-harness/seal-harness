@@ -1,0 +1,99 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Agent.PromptParts
+<span class="lineno">    3 </span>  ( availableAgentsBlock
+<span class="lineno">    4 </span>  , injectAvailableAgents
+<span class="lineno">    5 </span>  , leafAgentNote
+<span class="lineno">    6 </span>  , childAutoAnnounceNote
+<span class="lineno">    7 </span>  ) where
+<span class="lineno">    8 </span>
+<span class="lineno">    9 </span>import Data.List (groupBy, sortOn)
+<span class="lineno">   10 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   11 </span>import Data.Text (Text)
+<span class="lineno">   12 </span>import Data.Text qualified as T
+<span class="lineno">   13 </span>
+<span class="lineno">   14 </span>import Seal.Agent.Def.Types (AgentDef (..), agentDefIdText)
+<span class="lineno">   15 </span>
+<span class="lineno">   16 </span>availableAgentsBudget :: Int
+<span class="lineno">   17 </span><span class="decl"><span class="istickedoff">availableAgentsBudget = 4096</span></span>
+<span class="lineno">   18 </span>
+<span class="lineno">   19 </span>leafAgentNote :: Text
+<span class="lineno">   20 </span><span class="decl"><span class="istickedoff">leafAgentNote = &quot;You are a leaf agent; delegation is not available.&quot;</span></span>
+<span class="lineno">   21 </span>
+<span class="lineno">   22 </span>childAutoAnnounceNote :: Text
+<span class="lineno">   23 </span><span class="decl"><span class="istickedoff">childAutoAnnounceNote =</span>
+<span class="lineno">   24 </span><span class="spaces">  </span><span class="istickedoff">&quot;Your results will be auto-announced to your parent. Do not busy-poll \</span>
+<span class="lineno">   25 </span><span class="spaces">  </span><span class="istickedoff">\for your own status.&quot;</span></span>
+<span class="lineno">   26 </span>
+<span class="lineno">   27 </span>availableAgentsBlock :: [AgentDef] -&gt; Text
+<span class="lineno">   28 </span><span class="decl"><span class="istickedoff">availableAgentsBlock [] = &quot;&quot;</span>
+<span class="lineno">   29 </span><span class="spaces"></span><span class="istickedoff">availableAgentsBlock defs = truncateBlock budget (fullBlock defs)</span>
+<span class="lineno">   30 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   31 </span><span class="spaces">    </span><span class="istickedoff">budget = availableAgentsBudget</span>
+<span class="lineno">   32 </span><span class="spaces">    </span><span class="istickedoff">fullBlock ds =</span>
+<span class="lineno">   33 </span><span class="spaces">      </span><span class="istickedoff">&quot;&lt;available_agents&gt;\n&quot;</span>
+<span class="lineno">   34 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; T.intercalate &quot;\n\n&quot; (map renderGroup grouped)</span>
+<span class="lineno">   35 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; &quot;\n\nDelegate with AGENT_START using an id before relying on an agent.&quot;</span>
+<span class="lineno">   36 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; &quot;\n&lt;/available_agents&gt;&quot;</span>
+<span class="lineno">   37 </span><span class="spaces">      </span><span class="istickedoff">where</span>
+<span class="lineno">   38 </span><span class="spaces">        </span><span class="istickedoff">sorted = sortOn (\d -&gt; (groupKey d, agentDefIdText (adId d))) ds</span>
+<span class="lineno">   39 </span><span class="spaces">        </span><span class="istickedoff">grouped = groupBy (\a b -&gt; groupKey a == groupKey b) sorted</span>
+<span class="lineno">   40 </span><span class="spaces">        </span><span class="istickedoff">groupKey d = fromMaybe &quot;&quot; (adGroup d)</span></span>
+<span class="lineno">   41 </span>
+<span class="lineno">   42 </span>renderGroup :: [AgentDef] -&gt; Text
+<span class="lineno">   43 </span><span class="decl"><span class="istickedoff">renderGroup [] = <span class="nottickedoff">&quot;&quot;</span></span>
+<span class="lineno">   44 </span><span class="spaces"></span><span class="istickedoff">renderGroup group@(d0:_) =</span>
+<span class="lineno">   45 </span><span class="spaces">  </span><span class="istickedoff">header &lt;&gt; &quot;\n&quot; &lt;&gt; T.intercalate &quot;\n&quot; (map bullet group)</span>
+<span class="lineno">   46 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   47 </span><span class="spaces">    </span><span class="istickedoff">header = case adGroup d0 of</span>
+<span class="lineno">   48 </span><span class="spaces">      </span><span class="istickedoff">Just g  -&gt; &quot;## &quot; &lt;&gt; g</span>
+<span class="lineno">   49 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; &quot;## Agents&quot;</span>
+<span class="lineno">   50 </span><span class="spaces">    </span><span class="istickedoff">bullet d = &quot;- &quot; &lt;&gt; agentDefIdText (adId d) &lt;&gt; roleSuffix (adRole d)</span>
+<span class="lineno">   51 </span><span class="spaces">               </span><span class="istickedoff">&lt;&gt; &quot;: &quot; &lt;&gt; primaryText d</span>
+<span class="lineno">   52 </span><span class="spaces">    </span><span class="istickedoff">primaryText d = case adDescription d of</span>
+<span class="lineno">   53 </span><span class="spaces">      </span><span class="istickedoff">Just desc | not (T.null (T.strip desc)) -&gt; desc</span>
+<span class="lineno">   54 </span><span class="spaces">      </span><span class="istickedoff">_         -&gt; adName d</span>
+<span class="lineno">   55 </span><span class="spaces">    </span><span class="istickedoff">roleSuffix (Just r) = &quot; [&quot; &lt;&gt; r &lt;&gt; &quot;]&quot;</span>
+<span class="lineno">   56 </span><span class="spaces">    </span><span class="istickedoff">roleSuffix Nothing  = &quot;&quot;</span></span>
+<span class="lineno">   57 </span>
+<span class="lineno">   58 </span>truncateBlock :: Int -&gt; Text -&gt; Text
+<span class="lineno">   59 </span><span class="decl"><span class="istickedoff">truncateBlock budget block</span>
+<span class="lineno">   60 </span><span class="spaces">  </span><span class="istickedoff">| T.length block &lt;= budget = block</span>
+<span class="lineno">   61 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">   62 </span><span class="spaces">      </span><span class="istickedoff">T.take budget block</span>
+<span class="lineno">   63 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;\n[...catalog truncated at &quot;</span>
+<span class="lineno">   64 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; T.pack (show budget)</span>
+<span class="lineno">   65 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot; chars; &quot;</span>
+<span class="lineno">   66 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; T.pack (show (T.length block - budget))</span>
+<span class="lineno">   67 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot; more chars elided...]&quot;</span></span>
+<span class="lineno">   68 </span>
+<span class="lineno">   69 </span>injectAvailableAgents :: [AgentDef] -&gt; Maybe Text -&gt; Maybe Text
+<span class="lineno">   70 </span><span class="decl"><span class="istickedoff">injectAvailableAgents defs mPrompt =</span>
+<span class="lineno">   71 </span><span class="spaces">  </span><span class="istickedoff">let block = availableAgentsBlock defs</span>
+<span class="lineno">   72 </span><span class="spaces">  </span><span class="istickedoff">in if T.null block</span>
+<span class="lineno">   73 </span><span class="spaces">       </span><span class="istickedoff">then mPrompt</span>
+<span class="lineno">   74 </span><span class="spaces">       </span><span class="istickedoff">else pure (case mPrompt of</span>
+<span class="lineno">   75 </span><span class="spaces">                    </span><span class="istickedoff">Nothing  -&gt; block</span>
+<span class="lineno">   76 </span><span class="spaces">                    </span><span class="istickedoff">Just base -&gt; base &lt;&gt; &quot;\n\n&quot; &lt;&gt; block)</span></span>
+
+</pre>
+</body>
+</html>

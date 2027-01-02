@@ -1,0 +1,290 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Gateway.Server
+<span class="lineno">    3 </span>  ( gatewayApp
+<span class="lineno">    4 </span>  , gatewayAppWithStream
+<span class="lineno">    5 </span>  , announceAccessChanges
+<span class="lineno">    6 </span>  , isAccessChange
+<span class="lineno">    7 </span>  , requestTimingMiddleware
+<span class="lineno">    8 </span>  , requestTimingMiddlewareWith
+<span class="lineno">    9 </span>  , runGateway
+<span class="lineno">   10 </span>  , isExposedBind
+<span class="lineno">   11 </span>  , warpSettingsFor
+<span class="lineno">   12 </span>  ) where
+<span class="lineno">   13 </span>
+<span class="lineno">   14 </span>import Data.ByteString.Char8 qualified as BC
+<span class="lineno">   15 </span>import Control.Monad (when)
+<span class="lineno">   16 </span>import Data.ByteString.Lazy qualified as LBS
+<span class="lineno">   17 </span>import Data.Char (toLower)
+<span class="lineno">   18 </span>import Data.List (isPrefixOf)
+<span class="lineno">   19 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   20 </span>import Data.String (fromString)
+<span class="lineno">   21 </span>import Data.Text (Text)
+<span class="lineno">   22 </span>import Data.Text qualified as T
+<span class="lineno">   23 </span>import Data.Time (diffUTCTime, getCurrentTime)
+<span class="lineno">   24 </span>import Katip (Severity (..), ls)
+<span class="lineno">   25 </span>import Network.HTTP.Types (Method, methodDelete, methodPost, methodPut, status200, status404, statusIsSuccessful)
+<span class="lineno">   26 </span>import Network.HTTP.Types qualified as HT (statusCode)
+<span class="lineno">   27 </span>import Network.HTTP.Types.Header (ResponseHeaders)
+<span class="lineno">   28 </span>import Network.Wai
+<span class="lineno">   29 </span>  ( Application, pathInfo, requestMethod, responseFile
+<span class="lineno">   30 </span>  , responseLBS, responseStatus, Response )
+<span class="lineno">   31 </span>import Network.Wai.Handler.Warp
+<span class="lineno">   32 </span>  ( defaultSettings, runSettings, setHost, setPort, setTimeout, Settings )
+<span class="lineno">   33 </span>import Network.Wai.Handler.WarpTLS (runTLS, tlsSettings)
+<span class="lineno">   34 </span>import System.Directory (doesFileExist)
+<span class="lineno">   35 </span>import System.FilePath ((&lt;/&gt;), takeExtension)
+<span class="lineno">   36 </span>
+<span class="lineno">   37 </span>import Seal.Gateway.AccessControl
+<span class="lineno">   38 </span>  ( AccessControlHandle, accessControlMiddleware )
+<span class="lineno">   39 </span>import Seal.Gateway.API (apiApp, ApiDeps (..))
+<span class="lineno">   40 </span>import Seal.Gateway.Broadcast (broadcastChanged)
+<span class="lineno">   41 </span>import Seal.Gateway.Config (GatewayConfig (..), tlsEnabled)
+<span class="lineno">   42 </span>import Seal.Gateway.Embedded (embeddedAssets)
+<span class="lineno">   43 </span>import Seal.Gateway.Stream (StreamGuard, streamMiddleware)
+<span class="lineno">   44 </span>import Seal.Gateway.StreamBroker (StreamBroker)
+<span class="lineno">   45 </span>import Seal.Gateway.Types.Stream (ChangedArea (..))
+<span class="lineno">   46 </span>import Seal.Logging.Logger (SealLogger, logIO)
+<span class="lineno">   47 </span>import Seal.Security.Path
+<span class="lineno">   48 </span>  ( PathError (..)
+<span class="lineno">   49 </span>  , WorkspaceRoot (..)
+<span class="lineno">   50 </span>  , getSafePath
+<span class="lineno">   51 </span>  , mkSafePath
+<span class="lineno">   52 </span>  )
+<span class="lineno">   53 </span>
+<span class="lineno">   54 </span>gatewayApp :: SealLogger -&gt; Maybe AccessControlHandle -&gt; ApiDeps -&gt; Maybe FilePath -&gt; Application
+<span class="lineno">   55 </span><span class="decl"><span class="istickedoff">gatewayApp logger mAccess deps mStaticDir =</span>
+<span class="lineno">   56 </span><span class="spaces">  </span><span class="istickedoff">requestTimingMiddleware logger $ \req respond -&gt;</span>
+<span class="lineno">   57 </span><span class="spaces">    </span><span class="istickedoff">case pathInfo req of</span>
+<span class="lineno">   58 </span><span class="spaces">      </span><span class="istickedoff">(&quot;api&quot; : _) -&gt; gatedApi req respond</span>
+<span class="lineno">   59 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; case mStaticDir of</span>
+<span class="lineno">   60 </span><span class="spaces">        </span><span class="istickedoff">Just staticDir -&gt; serveStatic staticDir req respond</span>
+<span class="lineno">   61 </span><span class="spaces">        </span><span class="istickedoff">Nothing        -&gt; serveEmbedded req respond</span>
+<span class="lineno">   62 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   63 </span><span class="spaces">    </span><span class="istickedoff">gatedApi = case mAccess of</span>
+<span class="lineno">   64 </span><span class="spaces">      </span><span class="istickedoff">Nothing     -&gt; apiApp deps</span>
+<span class="lineno">   65 </span><span class="spaces">      </span><span class="istickedoff">Just access -&gt; <span class="nottickedoff">announceAccessChanges (adBroker deps) (accessControlMiddleware access (apiApp deps))</span></span></span>
+<span class="lineno">   66 </span>
+<span class="lineno">   67 </span>announceAccessChanges :: Maybe StreamBroker -&gt; Application -&gt; Application
+<span class="lineno">   68 </span><span class="decl"><span class="istickedoff">announceAccessChanges mBroker inner req respond</span>
+<span class="lineno">   69 </span><span class="spaces">  </span><span class="istickedoff">| isAccessChange (requestMethod req) (pathInfo req) =</span>
+<span class="lineno">   70 </span><span class="spaces">      </span><span class="istickedoff">inner <span class="nottickedoff">req</span> $ \resp -&gt; do</span>
+<span class="lineno">   71 </span><span class="spaces">        </span><span class="istickedoff">when (statusIsSuccessful (responseStatus resp)) $</span>
+<span class="lineno">   72 </span><span class="spaces">          </span><span class="istickedoff">broadcastChanged mBroker ChangedAccess</span>
+<span class="lineno">   73 </span><span class="spaces">        </span><span class="istickedoff">respond <span class="nottickedoff">resp</span></span>
+<span class="lineno">   74 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = inner <span class="nottickedoff">req</span> respond</span></span>
+<span class="lineno">   75 </span>
+<span class="lineno">   76 </span>isAccessChange :: Method -&gt; [Text] -&gt; Bool
+<span class="lineno">   77 </span><span class="decl"><span class="istickedoff">isAccessChange m = \case</span>
+<span class="lineno">   78 </span><span class="spaces">  </span><span class="istickedoff">[&quot;api&quot;, &quot;auth&quot;, &quot;credentials&quot;, &quot;verify&quot;] -&gt; m == methodPost</span>
+<span class="lineno">   79 </span><span class="spaces">  </span><span class="istickedoff">[&quot;api&quot;, &quot;auth&quot;, &quot;credentials&quot;, &quot;options&quot;] -&gt; False</span>
+<span class="lineno">   80 </span><span class="spaces">  </span><span class="istickedoff">[&quot;api&quot;, &quot;auth&quot;, &quot;credentials&quot;, _]        -&gt; m == methodPut || m == methodDelete</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">[&quot;api&quot;, &quot;auth&quot;, &quot;enroll&quot;, &quot;verify&quot;]      -&gt; m == methodPost</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">_                                        -&gt; False</span></span>
+<span class="lineno">   83 </span>
+<span class="lineno">   84 </span>gatewayAppWithStream
+<span class="lineno">   85 </span>  :: SealLogger
+<span class="lineno">   86 </span>  -&gt; Maybe AccessControlHandle
+<span class="lineno">   87 </span>  -&gt; ApiDeps
+<span class="lineno">   88 </span>  -&gt; Maybe FilePath
+<span class="lineno">   89 </span>  -&gt; StreamGuard
+<span class="lineno">   90 </span>  -&gt; StreamBroker
+<span class="lineno">   91 </span>  -&gt; Application
+<span class="lineno">   92 </span><span class="decl"><span class="nottickedoff">gatewayAppWithStream logger mAccess deps mStaticDir guard broker =</span>
+<span class="lineno">   93 </span><span class="spaces">  </span><span class="nottickedoff">streamMiddleware guard broker (gatewayApp logger mAccess deps mStaticDir)</span></span>
+<span class="lineno">   94 </span>
+<span class="lineno">   95 </span>requestTimingMiddleware :: SealLogger -&gt; Application -&gt; Application
+<span class="lineno">   96 </span><span class="decl"><span class="istickedoff">requestTimingMiddleware logger = requestTimingMiddlewareWith (logIO logger InfoS . <span class="nottickedoff">ls</span>)</span></span>
+<span class="lineno">   97 </span>
+<span class="lineno">   98 </span>requestTimingMiddlewareWith :: (String -&gt; IO ()) -&gt; Application -&gt; Application
+<span class="lineno">   99 </span><span class="decl"><span class="istickedoff">requestTimingMiddlewareWith logger innerApp req respond = do</span>
+<span class="lineno">  100 </span><span class="spaces">  </span><span class="istickedoff">startTime &lt;- getCurrentTime</span>
+<span class="lineno">  101 </span><span class="spaces">  </span><span class="istickedoff">innerApp req $ \resp -&gt; do</span>
+<span class="lineno">  102 </span><span class="spaces">    </span><span class="istickedoff">endTime &lt;- getCurrentTime</span>
+<span class="lineno">  103 </span><span class="spaces">    </span><span class="istickedoff">let durationMs = floor (diffUTCTime endTime startTime * 1000) :: Int</span>
+<span class="lineno">  104 </span><span class="spaces">        </span><span class="istickedoff">method = BC.unpack (requestMethod req)</span>
+<span class="lineno">  105 </span><span class="spaces">        </span><span class="istickedoff">path = &quot;/&quot; &lt;&gt; T.unpack (T.intercalate &quot;/&quot; (pathInfo req))</span>
+<span class="lineno">  106 </span><span class="spaces">        </span><span class="istickedoff">status = HT.statusCode (responseStatus resp)</span>
+<span class="lineno">  107 </span><span class="spaces">    </span><span class="istickedoff">logger (&quot;HTTP &quot; &lt;&gt; method &lt;&gt; &quot; &quot; &lt;&gt; path &lt;&gt; &quot; -&gt; &quot; &lt;&gt; show status &lt;&gt; &quot; (&quot; &lt;&gt; show durationMs &lt;&gt; &quot;ms)&quot;)</span>
+<span class="lineno">  108 </span><span class="spaces">    </span><span class="istickedoff">respond resp</span></span>
+<span class="lineno">  109 </span>
+<span class="lineno">  110 </span>serveEmbedded :: Application
+<span class="lineno">  111 </span><span class="decl"><span class="istickedoff">serveEmbedded req respond =</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">let segs = pathInfo req</span>
+<span class="lineno">  113 </span><span class="spaces">      </span><span class="istickedoff">key  = T.intercalate &quot;/&quot; segs</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">in case Map.lookup (T.unpack key) embeddedAssets of</span>
+<span class="lineno">  115 </span><span class="spaces">       </span><span class="istickedoff">Just bytes -&gt; <span class="nottickedoff">respond (embeddedResponse (T.unpack key) bytes)</span></span>
+<span class="lineno">  116 </span><span class="spaces">       </span><span class="istickedoff">Nothing</span>
+<span class="lineno">  117 </span><span class="spaces">         </span><span class="istickedoff">| <span class="tickonlyfalse">isAssetPath segs</span> -&gt; <span class="nottickedoff">respond notFoundResponse</span></span>
+<span class="lineno">  118 </span><span class="spaces">         </span><span class="istickedoff">| Just idx &lt;- Map.lookup &quot;index.html&quot; embeddedAssets -&gt;</span>
+<span class="lineno">  119 </span><span class="spaces">             </span><span class="istickedoff"><span class="nottickedoff">respond (indexResponse idx)</span></span>
+<span class="lineno">  120 </span><span class="spaces">         </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; respond emptyEmbedResponse</span></span>
+<span class="lineno">  121 </span>
+<span class="lineno">  122 </span>serveStatic :: FilePath -&gt; Application
+<span class="lineno">  123 </span><span class="decl"><span class="istickedoff">serveStatic staticDir req respond = do</span>
+<span class="lineno">  124 </span><span class="spaces">  </span><span class="istickedoff">let segs = pathInfo req</span>
+<span class="lineno">  125 </span><span class="spaces">  </span><span class="istickedoff">case segs of</span>
+<span class="lineno">  126 </span><span class="spaces">    </span><span class="istickedoff">[] -&gt; respond (responseFile status200</span>
+<span class="lineno">  127 </span><span class="spaces">                     </span><span class="istickedoff"><span class="nottickedoff">(contentTypeHeader &quot;.html&quot; &lt;&gt; cacheHeadersFor &quot;index.html&quot; &lt;&gt; nosniffHeader)</span></span>
+<span class="lineno">  128 </span><span class="spaces">                     </span><span class="istickedoff"><span class="nottickedoff">(staticDir &lt;/&gt; &quot;index.html&quot;)</span> <span class="nottickedoff">Nothing</span>)</span>
+<span class="lineno">  129 </span><span class="spaces">    </span><span class="istickedoff">_  -&gt; do</span>
+<span class="lineno">  130 </span><span class="spaces">      </span><span class="istickedoff">let key = T.unpack (T.intercalate &quot;/&quot; segs)</span>
+<span class="lineno">  131 </span><span class="spaces">      </span><span class="istickedoff">eSafe &lt;- mkSafePath (WorkspaceRoot staticDir) key</span>
+<span class="lineno">  132 </span><span class="spaces">      </span><span class="istickedoff">case eSafe of</span>
+<span class="lineno">  133 </span><span class="spaces">        </span><span class="istickedoff">Left (PathEscapesWorkspace _) -&gt; respond notFoundResponse</span>
+<span class="lineno">  134 </span><span class="spaces">        </span><span class="istickedoff">Left (PathIsBlocked _)        -&gt; <span class="nottickedoff">respond notFoundResponse</span></span>
+<span class="lineno">  135 </span><span class="spaces">        </span><span class="istickedoff">Left (PathInsecureMode _)     -&gt; <span class="nottickedoff">respond notFoundResponse</span></span>
+<span class="lineno">  136 </span><span class="spaces">        </span><span class="istickedoff">Left (PathDoesNotExist _)</span>
+<span class="lineno">  137 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlytrue">isAssetPath segs</span> -&gt; respond notFoundResponse</span>
+<span class="lineno">  138 </span><span class="spaces">          </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span>        -&gt; <span class="nottickedoff">respond (responseFile status200</span></span>
+<span class="lineno">  139 </span><span class="spaces">                                          </span><span class="istickedoff"><span class="nottickedoff">(contentTypeHeader &quot;.html&quot; &lt;&gt; cacheHeadersFor &quot;index.html&quot; &lt;&gt; nosniffHeader)</span></span>
+<span class="lineno">  140 </span><span class="spaces">                                          </span><span class="istickedoff"><span class="nottickedoff">(staticDir &lt;/&gt; &quot;index.html&quot;) Nothing)</span></span>
+<span class="lineno">  141 </span><span class="spaces">        </span><span class="istickedoff">Right safePath -&gt; do</span>
+<span class="lineno">  142 </span><span class="spaces">          </span><span class="istickedoff">let fp = getSafePath safePath</span>
+<span class="lineno">  143 </span><span class="spaces">          </span><span class="istickedoff">exists &lt;- doesFileExist fp</span>
+<span class="lineno">  144 </span><span class="spaces">          </span><span class="istickedoff">if <span class="tickonlytrue">exists</span></span>
+<span class="lineno">  145 </span><span class="spaces">            </span><span class="istickedoff">then respond (responseFile status200</span>
+<span class="lineno">  146 </span><span class="spaces">                           </span><span class="istickedoff"><span class="nottickedoff">(contentTypeHeader (takeExtension fp) &lt;&gt; cacheHeadersFor key &lt;&gt; nosniffHeader)</span></span>
+<span class="lineno">  147 </span><span class="spaces">                           </span><span class="istickedoff"><span class="nottickedoff">fp</span> <span class="nottickedoff">Nothing</span>)</span>
+<span class="lineno">  148 </span><span class="spaces">            </span><span class="istickedoff">else <span class="nottickedoff">respond notFoundResponse</span></span></span>
+<span class="lineno">  149 </span>
+<span class="lineno">  150 </span>embeddedResponse :: FilePath -&gt; BC.ByteString -&gt; Network.Wai.Response
+<span class="lineno">  151 </span><span class="decl"><span class="nottickedoff">embeddedResponse key bytes =</span>
+<span class="lineno">  152 </span><span class="spaces">  </span><span class="nottickedoff">responseLBS status200</span>
+<span class="lineno">  153 </span><span class="spaces">    </span><span class="nottickedoff">(contentTypeHeader (takeExtension key) &lt;&gt; cacheHeadersFor key &lt;&gt; nosniffHeader)</span>
+<span class="lineno">  154 </span><span class="spaces">    </span><span class="nottickedoff">(LBS.fromStrict bytes)</span></span>
+<span class="lineno">  155 </span>
+<span class="lineno">  156 </span>indexResponse :: BC.ByteString -&gt; Network.Wai.Response
+<span class="lineno">  157 </span><span class="decl"><span class="nottickedoff">indexResponse bytes =</span>
+<span class="lineno">  158 </span><span class="spaces">  </span><span class="nottickedoff">responseLBS status200</span>
+<span class="lineno">  159 </span><span class="spaces">    </span><span class="nottickedoff">[(&quot;Content-Type&quot;, &quot;text/html; charset=utf-8&quot;)</span>
+<span class="lineno">  160 </span><span class="spaces">    </span><span class="nottickedoff">,(&quot;Cache-Control&quot;, &quot;no-cache&quot;)</span>
+<span class="lineno">  161 </span><span class="spaces">    </span><span class="nottickedoff">,(&quot;X-Content-Type-Options&quot;, &quot;nosniff&quot;)]</span>
+<span class="lineno">  162 </span><span class="spaces">    </span><span class="nottickedoff">(LBS.fromStrict bytes)</span></span>
+<span class="lineno">  163 </span>
+<span class="lineno">  164 </span>notFoundResponse :: Network.Wai.Response
+<span class="lineno">  165 </span><span class="decl"><span class="istickedoff">notFoundResponse =</span>
+<span class="lineno">  166 </span><span class="spaces">  </span><span class="istickedoff">responseLBS status404</span>
+<span class="lineno">  167 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">[(&quot;Content-Type&quot;, &quot;text/plain&quot;)</span></span>
+<span class="lineno">  168 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">,(&quot;Cache-Control&quot;, &quot;no-cache&quot;)</span></span>
+<span class="lineno">  169 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">,(&quot;X-Content-Type-Options&quot;, &quot;nosniff&quot;)]</span></span>
+<span class="lineno">  170 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&quot;not found&quot;</span></span></span>
+<span class="lineno">  171 </span>
+<span class="lineno">  172 </span>emptyEmbedResponse :: Network.Wai.Response
+<span class="lineno">  173 </span><span class="decl"><span class="istickedoff">emptyEmbedResponse =</span>
+<span class="lineno">  174 </span><span class="spaces">  </span><span class="istickedoff">responseLBS status404</span>
+<span class="lineno">  175 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">[(&quot;Content-Type&quot;, &quot;text/html; charset=utf-8&quot;)</span></span>
+<span class="lineno">  176 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">,(&quot;Cache-Control&quot;, &quot;no-cache&quot;)</span></span>
+<span class="lineno">  177 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">,(&quot;X-Content-Type-Options&quot;, &quot;nosniff&quot;)]</span></span>
+<span class="lineno">  178 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&quot;&lt;html&gt;&lt;body&gt;&lt;h1&gt;No UI embedded in this build&lt;/h1&gt;\</span></span>
+<span class="lineno">  179 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">\&lt;p&gt;Run &lt;code&gt;make build&lt;/code&gt; with the frontend built, or set\</span></span>
+<span class="lineno">  180 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">\[gateway] static_dir in ~/.seal/security.toml.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;&quot;</span></span></span>
+<span class="lineno">  181 </span>
+<span class="lineno">  182 </span>contentTypeHeader :: String -&gt; ResponseHeaders
+<span class="lineno">  183 </span><span class="decl"><span class="nottickedoff">contentTypeHeader ext =</span>
+<span class="lineno">  184 </span><span class="spaces">  </span><span class="nottickedoff">[(&quot;Content-Type&quot;, contentTypeFor (map toLower ext))]</span></span>
+<span class="lineno">  185 </span>
+<span class="lineno">  186 </span>cacheHeadersFor :: FilePath -&gt; ResponseHeaders
+<span class="lineno">  187 </span><span class="decl"><span class="nottickedoff">cacheHeadersFor key</span>
+<span class="lineno">  188 </span><span class="spaces">  </span><span class="nottickedoff">| &quot;assets/&quot; `isPrefixOf` key = [(&quot;Cache-Control&quot;, &quot;public, max-age=31536000, immutable&quot;)]</span>
+<span class="lineno">  189 </span><span class="spaces">  </span><span class="nottickedoff">| otherwise                  = [(&quot;Cache-Control&quot;, &quot;no-cache&quot;)]</span></span>
+<span class="lineno">  190 </span>
+<span class="lineno">  191 </span>nosniffHeader :: ResponseHeaders
+<span class="lineno">  192 </span><span class="decl"><span class="nottickedoff">nosniffHeader = [(&quot;X-Content-Type-Options&quot;, &quot;nosniff&quot;)]</span></span>
+<span class="lineno">  193 </span>
+<span class="lineno">  194 </span>isAssetPath :: [T.Text] -&gt; Bool
+<span class="lineno">  195 </span><span class="decl"><span class="istickedoff">isAssetPath segs = case segs of</span>
+<span class="lineno">  196 </span><span class="spaces">  </span><span class="istickedoff">[] -&gt; <span class="nottickedoff">False</span></span>
+<span class="lineno">  197 </span><span class="spaces">  </span><span class="istickedoff">_  -&gt; let ext = T.toLower (T.pack (takeExtension (T.unpack (last segs))))</span>
+<span class="lineno">  198 </span><span class="spaces">        </span><span class="istickedoff">in ext `elem` assetExtensions</span></span>
+<span class="lineno">  199 </span>
+<span class="lineno">  200 </span>assetExtensions :: [T.Text]
+<span class="lineno">  201 </span><span class="decl"><span class="istickedoff">assetExtensions =</span>
+<span class="lineno">  202 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;.js&quot;, &quot;.mjs&quot;, &quot;.css&quot;, &quot;.map&quot;, &quot;.json&quot;, &quot;.txt&quot;, &quot;.webmanifest&quot;</span>
+<span class="lineno">  203 </span><span class="spaces">  </span><span class="istickedoff">, &quot;.png&quot;, &quot;.jpg&quot;, &quot;.jpeg&quot;, &quot;.gif&quot;, &quot;.webp&quot;, &quot;.avif&quot;, &quot;.svg&quot;, &quot;.ico&quot;</span>
+<span class="lineno">  204 </span><span class="spaces">  </span><span class="istickedoff">, &quot;.woff&quot;, &quot;.woff2&quot;, &quot;.ttf&quot;, &quot;.otf&quot;, &quot;.wasm&quot;</span>
+<span class="lineno">  205 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  206 </span>
+<span class="lineno">  207 </span>contentTypeFor :: String -&gt; BC.ByteString
+<span class="lineno">  208 </span><span class="decl"><span class="nottickedoff">contentTypeFor ext = case ext of</span>
+<span class="lineno">  209 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.html&quot;        -&gt; &quot;text/html; charset=utf-8&quot;</span>
+<span class="lineno">  210 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.js&quot;          -&gt; &quot;application/javascript&quot;</span>
+<span class="lineno">  211 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.mjs&quot;         -&gt; &quot;application/javascript&quot;</span>
+<span class="lineno">  212 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.css&quot;         -&gt; &quot;text/css&quot;</span>
+<span class="lineno">  213 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.json&quot;        -&gt; &quot;application/json&quot;</span>
+<span class="lineno">  214 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.txt&quot;         -&gt; &quot;text/plain&quot;</span>
+<span class="lineno">  215 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.webmanifest&quot; -&gt; &quot;application/manifest+json&quot;</span>
+<span class="lineno">  216 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.svg&quot;         -&gt; &quot;image/svg+xml&quot;</span>
+<span class="lineno">  217 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.png&quot;         -&gt; &quot;image/png&quot;</span>
+<span class="lineno">  218 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.jpg&quot;         -&gt; &quot;image/jpeg&quot;</span>
+<span class="lineno">  219 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.jpeg&quot;        -&gt; &quot;image/jpeg&quot;</span>
+<span class="lineno">  220 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.gif&quot;         -&gt; &quot;image/gif&quot;</span>
+<span class="lineno">  221 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.webp&quot;        -&gt; &quot;image/webp&quot;</span>
+<span class="lineno">  222 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.avif&quot;        -&gt; &quot;image/avif&quot;</span>
+<span class="lineno">  223 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.ico&quot;         -&gt; &quot;image/x-icon&quot;</span>
+<span class="lineno">  224 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.woff&quot;        -&gt; &quot;font/woff&quot;</span>
+<span class="lineno">  225 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.woff2&quot;       -&gt; &quot;font/woff2&quot;</span>
+<span class="lineno">  226 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.ttf&quot;         -&gt; &quot;font/ttf&quot;</span>
+<span class="lineno">  227 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.otf&quot;         -&gt; &quot;font/otf&quot;</span>
+<span class="lineno">  228 </span><span class="spaces">  </span><span class="nottickedoff">&quot;.wasm&quot;        -&gt; &quot;application/wasm&quot;</span>
+<span class="lineno">  229 </span><span class="spaces">  </span><span class="nottickedoff">_              -&gt; &quot;application/octet-stream&quot;</span></span>
+<span class="lineno">  230 </span>
+<span class="lineno">  231 </span>runGateway
+<span class="lineno">  232 </span>  :: SealLogger
+<span class="lineno">  233 </span>  -&gt; Maybe AccessControlHandle
+<span class="lineno">  234 </span>  -&gt; GatewayConfig
+<span class="lineno">  235 </span>  -&gt; ApiDeps
+<span class="lineno">  236 </span>  -&gt; StreamGuard
+<span class="lineno">  237 </span>  -&gt; StreamBroker
+<span class="lineno">  238 </span>  -&gt; IO ()
+<span class="lineno">  239 </span><span class="decl"><span class="nottickedoff">runGateway logger mAccess cfg deps guard broker = do</span>
+<span class="lineno">  240 </span><span class="spaces">  </span><span class="nottickedoff">let host = gcHost cfg</span>
+<span class="lineno">  241 </span><span class="spaces">      </span><span class="nottickedoff">port = gcPort cfg</span>
+<span class="lineno">  242 </span><span class="spaces">      </span><span class="nottickedoff">mStaticDir = fmap T.unpack (gcStaticDir cfg)</span>
+<span class="lineno">  243 </span><span class="spaces">      </span><span class="nottickedoff">scheme = if tlsEnabled cfg then &quot;https&quot; else &quot;http&quot; :: T.Text</span>
+<span class="lineno">  244 </span><span class="spaces">      </span><span class="nottickedoff">streamScheme = if tlsEnabled cfg then &quot;wss&quot; else &quot;ws&quot; :: T.Text</span>
+<span class="lineno">  245 </span><span class="spaces">  </span><span class="nottickedoff">logIO logger InfoS &quot;Seal Harness gateway&quot;</span>
+<span class="lineno">  246 </span><span class="spaces">  </span><span class="nottickedoff">logIO logger InfoS (&quot;  URL:      &quot; &lt;&gt; ls scheme &lt;&gt; &quot;://&quot; &lt;&gt; ls host &lt;&gt; &quot;:&quot; &lt;&gt; ls (show port))</span>
+<span class="lineno">  247 </span><span class="spaces">  </span><span class="nottickedoff">logIO logger InfoS (&quot;  Stream:   &quot; &lt;&gt; ls streamScheme &lt;&gt; &quot;://&quot; &lt;&gt; ls host &lt;&gt; &quot;:&quot;</span>
+<span class="lineno">  248 </span><span class="spaces">                       </span><span class="nottickedoff">&lt;&gt; ls (show port) &lt;&gt; &quot;/ (same port)&quot;)</span>
+<span class="lineno">  249 </span><span class="spaces">  </span><span class="nottickedoff">when (isExposedBind host) $</span>
+<span class="lineno">  250 </span><span class="spaces">    </span><span class="nottickedoff">logIO logger WarningS (&quot;binding to &quot; &lt;&gt; ls host</span>
+<span class="lineno">  251 </span><span class="spaces">      </span><span class="nottickedoff">&lt;&gt; &quot; — the full slash-command surface is reachable by anything that can reach this address&quot;)</span>
+<span class="lineno">  252 </span><span class="spaces">  </span><span class="nottickedoff">let app = gatewayAppWithStream logger mAccess deps mStaticDir guard broker</span>
+<span class="lineno">  253 </span><span class="spaces">      </span><span class="nottickedoff">warpSettings = warpSettingsFor cfg</span>
+<span class="lineno">  254 </span><span class="spaces">  </span><span class="nottickedoff">case (gcTlsCert cfg, gcTlsKey cfg) of</span>
+<span class="lineno">  255 </span><span class="spaces">    </span><span class="nottickedoff">(Just cert, Just key) -&gt;</span>
+<span class="lineno">  256 </span><span class="spaces">      </span><span class="nottickedoff">runTLS (tlsSettings (T.unpack cert) (T.unpack key)) warpSettings app</span>
+<span class="lineno">  257 </span><span class="spaces">    </span><span class="nottickedoff">_ -&gt; runSettings warpSettings app</span></span>
+<span class="lineno">  258 </span>
+<span class="lineno">  259 </span>warpSettingsFor :: GatewayConfig -&gt; Settings
+<span class="lineno">  260 </span><span class="decl"><span class="istickedoff">warpSettingsFor cfg =</span>
+<span class="lineno">  261 </span><span class="spaces">  </span><span class="istickedoff">setHost (fromString (T.unpack (gcHost cfg))) (setPort (gcPort cfg) settings)</span></span>
+<span class="lineno">  262 </span>
+<span class="lineno">  263 </span>isExposedBind :: T.Text -&gt; Bool
+<span class="lineno">  264 </span><span class="decl"><span class="istickedoff">isExposedBind host = host `notElem` [&quot;127.0.0.1&quot;, &quot;::1&quot;, &quot;localhost&quot;]</span></span>
+<span class="lineno">  265 </span>
+<span class="lineno">  266 </span>settings :: Settings
+<span class="lineno">  267 </span><span class="decl"><span class="istickedoff">settings = setTimeout 120_000 defaultSettings</span></span>
+
+</pre>
+</body>
+</html>

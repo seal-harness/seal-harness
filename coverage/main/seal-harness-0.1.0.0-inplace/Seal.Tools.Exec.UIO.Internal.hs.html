@@ -1,0 +1,208 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE GeneralizedNewtypeDeriving #-}
+<span class="lineno">    2 </span>-- 'UntrustedIO' handle (+ the Git 'CloneDeps' surface) internally; the only
+<span class="lineno">    3 </span>-- IO an opcode can perform is the lifted 'UntrustedIO'/'CloneDeps' surface.
+<span class="lineno">    4 </span>-- NO 'MonadIO' — a bare 'liftIO'\/'IO' action in an opcode body typed
+<span class="lineno">    5 </span>-- @UIO OpResult@ won't compile. Constructed ONLY by 'mkLocalUIO'/
+<span class="lineno">    6 </span>-- 'mkUIOStub'; the constructor + 'unUIO' + 'runUIO' +
+<span class="lineno">    7 </span>-- 'UIOEnv' are unexported. 'runUIOWithEnv' is exported to the dispatcher +
+<span class="lineno">    8 </span>-- 'WorkdirFs' (NOT to opcode modules — W6 grep check).
+<span class="lineno">    9 </span>--
+<span class="lineno">   10 </span>-- This turns the \&quot;don't import 'System.Directory'\/don't shell out in
+<span class="lineno">   11 </span>-- opcodes\&quot; convention into a **type-level guarantee**, categorically
+<span class="lineno">   12 </span>-- eliminating future local\/remote parity gaps: there is one construction
+<span class="lineno">   13 </span>-- path per mode, and the only IO an untrusted opcode can perform is the
+<span class="lineno">   14 </span>-- 'UIO'-lifted 'UntrustedIO' (+ 'CloneDeps') surface.
+<span class="lineno">   15 </span>-- | Internal module: exports the 'UIO' constructor, 'unUIO', 'UIOEnv', and
+<span class="lineno">   16 </span>-- all internals. Imported ONLY by 'Seal.Tools.Exec.UIO' (the restricted
+<span class="lineno">   17 </span>-- re-export) and 'Seal.Tools.Exec.UIOGit' (the Git 'CloneDeps' surface).
+<span class="lineno">   18 </span>-- NEVER imported by opcode modules — the W6 grep check asserts no
+<span class="lineno">   19 </span>-- @Seal.Tools.Exec.UIO.Internal@ reference in @src\/Seal\/ISA\/Ops\/@.
+<span class="lineno">   20 </span>module Seal.Tools.Exec.UIO.Internal
+<span class="lineno">   21 </span>  ( UIO (..)
+<span class="lineno">   22 </span>  , UIOEnv (..)
+<span class="lineno">   23 </span>  , mkLocalUIO
+<span class="lineno">   24 </span>  , mkUIOStub
+<span class="lineno">   25 </span>  , runUIOWithEnv
+<span class="lineno">   26 </span>  , mkTestUIOEnv
+<span class="lineno">   27 </span>  , mkTestUIOEnvWith
+<span class="lineno">   28 </span>  , uioRead
+<span class="lineno">   29 </span>  , uioWrite
+<span class="lineno">   30 </span>  , uioPatch
+<span class="lineno">   31 </span>  , uioShellExec
+<span class="lineno">   32 </span>  , uioBinExec
+<span class="lineno">   33 </span>  , uioProcessList
+<span class="lineno">   34 </span>  , uioProcessKill
+<span class="lineno">   35 </span>  , uioSearchFiles
+<span class="lineno">   36 </span>  , uioBinExecEnv
+<span class="lineno">   37 </span>  , uioBinExecGitEnv
+<span class="lineno">   38 </span>  , uioLiftIO
+<span class="lineno">   39 </span>  , uioUntrustedIO
+<span class="lineno">   40 </span>  , uioOutputSink
+<span class="lineno">   41 </span>  , WriteMode (..)
+<span class="lineno">   42 </span>  , UntrustedErr (..)
+<span class="lineno">   43 </span>  , renderUntrustedErr
+<span class="lineno">   44 </span>  , mkLocalUntrustedIO
+<span class="lineno">   45 </span>  , mkRemoteUntrustedIOStub
+<span class="lineno">   46 </span>  ) where
+<span class="lineno">   47 </span>
+<span class="lineno">   48 </span>import Control.Monad.IO.Class (liftIO)
+<span class="lineno">   49 </span>import Control.Monad.Reader (ReaderT, ask, asks, runReaderT)
+<span class="lineno">   50 </span>import Data.ByteString (ByteString)
+<span class="lineno">   51 </span>import Data.Text (Text)
+<span class="lineno">   52 </span>import Data.Text qualified as T
+<span class="lineno">   53 </span>
+<span class="lineno">   54 </span>import Seal.Config.Machines (MachineName, mkMachineName)
+<span class="lineno">   55 </span>import Seal.Security.Path (WorkspaceRoot)
+<span class="lineno">   56 </span>import Seal.SourceControl.Clone (CloneDeps)
+<span class="lineno">   57 </span>import Seal.Tools.Exec.Machine
+<span class="lineno">   58 </span>  ( MachineRouting, mkStaticRouting )
+<span class="lineno">   59 </span>import Seal.Text.LineFile (LineWindow)
+<span class="lineno">   60 </span>import Seal.Tools.Args (BinArg, BinName, SearchPattern, ShellCommand)
+<span class="lineno">   61 </span>import Seal.Tools.Exec.Types (RemotePath)
+<span class="lineno">   62 </span>import Seal.Tools.OutputLog (OutputSink)
+<span class="lineno">   63 </span>import Seal.Tools.Exec.Capture (CaptureSpec, ExecOutput)
+<span class="lineno">   64 </span>import Seal.Tools.Exec.UntrustedIO
+<span class="lineno">   65 </span>  ( UntrustedIO
+<span class="lineno">   66 </span>  , WriteMode (..)
+<span class="lineno">   67 </span>  , UntrustedErr (..)
+<span class="lineno">   68 </span>  , renderUntrustedErr
+<span class="lineno">   69 </span>  , mkLocalUntrustedIO
+<span class="lineno">   70 </span>  , mkRemoteUntrustedIOStub
+<span class="lineno">   71 </span>  )
+<span class="lineno">   72 </span>import Seal.Tools.Exec.UntrustedIO qualified as UIORec
+<span class="lineno">   73 </span>  ( uioReadFile, uioWriteFile, uioPatchFile, uioShellExec, uioBinExec
+<span class="lineno">   74 </span>  , uioProcessList, uioProcessKill, uioSearchFiles
+<span class="lineno">   75 </span>  , uioBinExecEnv, uioBinExecGitEnv )
+<span class="lineno">   76 </span>
+<span class="lineno">   77 </span>newtype UIO a = UIO { <span class="istickedoff"><span class="decl"><span class="istickedoff">unUIO</span></span></span> :: ReaderT UIOEnv IO a }
+<span class="lineno">   78 </span>  deriving newtype (<span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Functor</span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Applicative</span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Monad</span></span></span></span></span></span>)
+<span class="lineno">   79 </span>
+<span class="lineno">   80 </span>data UIOEnv = UIOEnv
+<span class="lineno">   81 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">uieUntrustedIO</span></span></span> :: !UntrustedIO
+<span class="lineno">   82 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">uieCloneDeps</span></span></span>   :: !CloneDeps
+<span class="lineno">   83 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">uieMachines</span></span></span>    :: !MachineRouting
+<span class="lineno">   84 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">uieOutputSink</span></span></span>  :: !(Maybe OutputSink)
+<span class="lineno">   85 </span>  }
+<span class="lineno">   86 </span>
+<span class="lineno">   87 </span>runUIOWithEnv :: UIOEnv -&gt; UIO a -&gt; IO a
+<span class="lineno">   88 </span><span class="decl"><span class="istickedoff">runUIOWithEnv env (UIO action) = runReaderT action env</span></span>
+<span class="lineno">   89 </span>
+<span class="lineno">   90 </span>mkTestUIOEnv :: UntrustedIO -&gt; CloneDeps -&gt; UIOEnv
+<span class="lineno">   91 </span><span class="decl"><span class="istickedoff">mkTestUIOEnv uio deps = mkTestUIOEnvWith uio deps (singletonRoutingFor uio deps)</span></span>
+<span class="lineno">   92 </span>
+<span class="lineno">   93 </span>singletonRoutingFor :: UntrustedIO -&gt; CloneDeps -&gt; MachineRouting
+<span class="lineno">   94 </span><span class="decl"><span class="istickedoff">singletonRoutingFor uio deps =</span>
+<span class="lineno">   95 </span><span class="spaces">  </span><span class="istickedoff">mkStaticRouting testSessionName [(testSessionName, uio, deps)]</span></span>
+<span class="lineno">   96 </span>
+<span class="lineno">   97 </span>-- | The singleton session machine's name. Not @local@: @local@ is reserved and
+<span class="lineno">   98 </span>-- must not be constructible via 'mkMachineName'.
+<span class="lineno">   99 </span>testSessionName :: MachineName
+<span class="lineno">  100 </span><span class="decl"><span class="istickedoff">testSessionName =</span>
+<span class="lineno">  101 </span><span class="spaces">  </span><span class="istickedoff">either <span class="nottickedoff">(\e -&gt; error (&quot;Seal.Tools.Exec.UIO.Internal: &quot; &lt;&gt; T.unpack e))</span> id</span>
+<span class="lineno">  102 </span><span class="spaces">    </span><span class="istickedoff">(mkMachineName (T.pack &quot;default&quot;))</span></span>
+<span class="lineno">  103 </span>
+<span class="lineno">  104 </span>mkTestUIOEnvWith :: UntrustedIO -&gt; CloneDeps -&gt; MachineRouting -&gt; UIOEnv
+<span class="lineno">  105 </span><span class="decl"><span class="istickedoff">mkTestUIOEnvWith u d r = UIOEnv u d r Nothing</span></span>
+<span class="lineno">  106 </span>
+<span class="lineno">  107 </span>mkLocalUIO :: WorkspaceRoot -&gt; CloneDeps -&gt; UIO a -&gt; IO a
+<span class="lineno">  108 </span><span class="decl"><span class="istickedoff">mkLocalUIO wsRoot cloneDeps action =</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">let uio = mkLocalUntrustedIO wsRoot</span>
+<span class="lineno">  110 </span><span class="spaces">      </span><span class="istickedoff">env = UIOEnv uio cloneDeps (singletonRoutingFor <span class="nottickedoff">uio</span> <span class="nottickedoff">cloneDeps</span>) Nothing</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">in runUIOWithEnv env action</span></span>
+<span class="lineno">  112 </span>
+<span class="lineno">  113 </span>mkUIOStub :: CloneDeps -&gt; UIO a -&gt; IO a
+<span class="lineno">  114 </span><span class="decl"><span class="istickedoff">mkUIOStub cloneDeps action =</span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="istickedoff">let env = UIOEnv mkRemoteUntrustedIOStub cloneDeps (singletonRoutingFor <span class="nottickedoff">mkRemoteUntrustedIOStub</span> <span class="nottickedoff">cloneDeps</span>) Nothing</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">in runUIOWithEnv env action</span></span>
+<span class="lineno">  117 </span>
+<span class="lineno">  118 </span>uioRead :: RemotePath -&gt; Int -&gt; UIO (Either UntrustedErr LineWindow)
+<span class="lineno">  119 </span><span class="decl"><span class="istickedoff">uioRead rp scanBytes = UIO $ do</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="istickedoff">env &lt;- ask</span>
+<span class="lineno">  121 </span><span class="spaces">  </span><span class="istickedoff">liftIO' (UIORec.uioReadFile (uieUntrustedIO env) rp scanBytes)</span></span>
+<span class="lineno">  122 </span>
+<span class="lineno">  123 </span>uioWrite :: RemotePath -&gt; Text -&gt; WriteMode -&gt; Int
+<span class="lineno">  124 </span>         -&gt; UIO (Either UntrustedErr Int)
+<span class="lineno">  125 </span><span class="decl"><span class="istickedoff">uioWrite rp content mode ceiling' = UIO $ do</span>
+<span class="lineno">  126 </span><span class="spaces">  </span><span class="istickedoff">env &lt;- ask</span>
+<span class="lineno">  127 </span><span class="spaces">  </span><span class="istickedoff">liftIO' (UIORec.uioWriteFile (uieUntrustedIO env) rp content mode ceiling')</span></span>
+<span class="lineno">  128 </span>
+<span class="lineno">  129 </span>uioPatch :: RemotePath -&gt; Text -&gt; UIO (Either UntrustedErr ())
+<span class="lineno">  130 </span><span class="decl"><span class="istickedoff">uioPatch rp patch = UIO $ do</span>
+<span class="lineno">  131 </span><span class="spaces">  </span><span class="istickedoff">env &lt;- ask</span>
+<span class="lineno">  132 </span><span class="spaces">  </span><span class="istickedoff">liftIO' (UIORec.uioPatchFile (uieUntrustedIO env) rp patch)</span></span>
+<span class="lineno">  133 </span>
+<span class="lineno">  134 </span>uioShellExec :: ShellCommand -&gt; Maybe RemotePath
+<span class="lineno">  135 </span>             -&gt; UIO (Either UntrustedErr Text)
+<span class="lineno">  136 </span><span class="decl"><span class="istickedoff">uioShellExec cmd mCwd = UIO $ do</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">env &lt;- ask</span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">liftIO' (UIORec.uioShellExec (uieUntrustedIO env) (uieOutputSink env) cmd mCwd)</span></span>
+<span class="lineno">  139 </span>
+<span class="lineno">  140 </span>uioBinExec :: CaptureSpec -&gt; BinName -&gt; [BinArg] -&gt; Maybe RemotePath
+<span class="lineno">  141 </span>           -&gt; UIO (Either UntrustedErr ExecOutput)
+<span class="lineno">  142 </span><span class="decl"><span class="istickedoff">uioBinExec cs bin bargs mCwd = UIO $ do</span>
+<span class="lineno">  143 </span><span class="spaces">  </span><span class="istickedoff">env &lt;- ask</span>
+<span class="lineno">  144 </span><span class="spaces">  </span><span class="istickedoff">liftIO' (UIORec.uioBinExec (uieUntrustedIO env) <span class="nottickedoff">(uieOutputSink env)</span> cs bin bargs mCwd)</span></span>
+<span class="lineno">  145 </span>
+<span class="lineno">  146 </span>uioProcessList :: UIO (Either UntrustedErr Text)
+<span class="lineno">  147 </span><span class="decl"><span class="istickedoff">uioProcessList = UIO $ do</span>
+<span class="lineno">  148 </span><span class="spaces">  </span><span class="istickedoff">env &lt;- ask</span>
+<span class="lineno">  149 </span><span class="spaces">  </span><span class="istickedoff">liftIO' (UIORec.uioProcessList (uieUntrustedIO env) <span class="nottickedoff">(uieOutputSink env)</span>)</span></span>
+<span class="lineno">  150 </span>
+<span class="lineno">  151 </span>uioProcessKill :: Int -&gt; UIO (Either UntrustedErr ())
+<span class="lineno">  152 </span><span class="decl"><span class="istickedoff">uioProcessKill pid = UIO $ do</span>
+<span class="lineno">  153 </span><span class="spaces">  </span><span class="istickedoff">env &lt;- ask</span>
+<span class="lineno">  154 </span><span class="spaces">  </span><span class="istickedoff">liftIO' (UIORec.uioProcessKill (uieUntrustedIO env) <span class="nottickedoff">(uieOutputSink env)</span> pid)</span></span>
+<span class="lineno">  155 </span>
+<span class="lineno">  156 </span>uioSearchFiles :: SearchPattern -&gt; Maybe RemotePath -&gt; Int
+<span class="lineno">  157 </span>               -&gt; UIO (Either UntrustedErr Text)
+<span class="lineno">  158 </span><span class="decl"><span class="istickedoff">uioSearchFiles pat mPath limit = UIO $ do</span>
+<span class="lineno">  159 </span><span class="spaces">  </span><span class="istickedoff">env &lt;- ask</span>
+<span class="lineno">  160 </span><span class="spaces">  </span><span class="istickedoff">liftIO' (UIORec.uioSearchFiles (uieUntrustedIO env) <span class="nottickedoff">(uieOutputSink env)</span> <span class="nottickedoff">pat</span> <span class="nottickedoff">mPath</span> <span class="nottickedoff">limit</span>)</span></span>
+<span class="lineno">  161 </span>
+<span class="lineno">  162 </span>uioBinExecEnv :: [(String, String)] -&gt; CaptureSpec -&gt; BinName -&gt; [BinArg]
+<span class="lineno">  163 </span>              -&gt; Maybe RemotePath -&gt; UIO (Either UntrustedErr ExecOutput)
+<span class="lineno">  164 </span><span class="decl"><span class="istickedoff">uioBinExecEnv extras cs bin bargs mCwd = UIO $ do</span>
+<span class="lineno">  165 </span><span class="spaces">  </span><span class="istickedoff">env &lt;- ask</span>
+<span class="lineno">  166 </span><span class="spaces">  </span><span class="istickedoff">liftIO' (UIORec.uioBinExecEnv (uieUntrustedIO env) <span class="nottickedoff">(uieOutputSink env)</span> extras cs bin bargs mCwd)</span></span>
+<span class="lineno">  167 </span>
+<span class="lineno">  168 </span>uioBinExecGitEnv :: [(String, String)] -&gt; Maybe ByteString -&gt; CaptureSpec
+<span class="lineno">  169 </span>                 -&gt; BinName -&gt; [BinArg] -&gt; Maybe RemotePath
+<span class="lineno">  170 </span>                 -&gt; UIO (Either UntrustedErr ExecOutput)
+<span class="lineno">  171 </span><span class="decl"><span class="istickedoff">uioBinExecGitEnv extras mKnownHosts cs bin bargs mCwd = UIO $ do</span>
+<span class="lineno">  172 </span><span class="spaces">  </span><span class="istickedoff">env &lt;- ask</span>
+<span class="lineno">  173 </span><span class="spaces">  </span><span class="istickedoff">liftIO' (UIORec.uioBinExecGitEnv (uieUntrustedIO env) <span class="nottickedoff">(uieOutputSink env)</span> extras <span class="nottickedoff">mKnownHosts</span> cs bin bargs <span class="nottickedoff">mCwd</span>)</span></span>
+<span class="lineno">  174 </span>
+<span class="lineno">  175 </span>liftIO' :: IO a -&gt; ReaderT UIOEnv IO a
+<span class="lineno">  176 </span><span class="decl"><span class="istickedoff">liftIO' = liftIO</span></span>
+<span class="lineno">  177 </span>
+<span class="lineno">  178 </span>uioLiftIO :: IO a -&gt; UIO a
+<span class="lineno">  179 </span><span class="decl"><span class="istickedoff">uioLiftIO = UIO . liftIO'</span></span>
+<span class="lineno">  180 </span>
+<span class="lineno">  181 </span>uioUntrustedIO :: UIO UntrustedIO
+<span class="lineno">  182 </span><span class="decl"><span class="istickedoff">uioUntrustedIO = UIO $ asks uieUntrustedIO</span></span>
+<span class="lineno">  183 </span>
+<span class="lineno">  184 </span>uioOutputSink :: UIO (Maybe OutputSink)
+<span class="lineno">  185 </span><span class="decl"><span class="istickedoff">uioOutputSink = UIO $ asks uieOutputSink</span></span>
+
+</pre>
+</body>
+</html>

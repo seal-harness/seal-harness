@@ -1,0 +1,81 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Channels.Cursor.Persist
+<span class="lineno">    3 </span>  ( saveCursorMap
+<span class="lineno">    4 </span>  , loadCursorMap
+<span class="lineno">    5 </span>  ) where
+<span class="lineno">    6 </span>
+<span class="lineno">    7 </span>import Data.Aeson qualified as A
+<span class="lineno">    8 </span>import Data.Map.Strict (Map)
+<span class="lineno">    9 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   10 </span>import Data.Text (Text)
+<span class="lineno">   11 </span>import System.Directory (doesFileExist)
+<span class="lineno">   12 </span>
+<span class="lineno">   13 </span>import Katip (Severity (..))
+<span class="lineno">   14 </span>import Seal.Core.Types (mkSessionId, sessionIdText)
+<span class="lineno">   15 </span>import Seal.Harness.Id (parseHarnessId, harnessIdToText)
+<span class="lineno">   16 </span>import Seal.Logging.Global (globalLogIO)
+<span class="lineno">   17 </span>import Seal.Tabs.Types (TabRef (..))
+<span class="lineno">   18 </span>import Seal.Util.AtomicJson (saveJsonAtomic)
+<span class="lineno">   19 </span>import Seal.Util.StrictIO (decodeFileStrict)
+<span class="lineno">   20 </span>
+<span class="lineno">   21 </span>data CursorWire = CursorWire
+<span class="lineno">   22 </span>  { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cwKey</span></span></span> :: (Text, Text)
+<span class="lineno">   23 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cwRef</span></span></span> :: TabRef
+<span class="lineno">   24 </span>  }
+<span class="lineno">   25 </span>
+<span class="lineno">   26 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">A.ToJSON CursorWire</span></span></span></span></span></span></span></span> where
+<span class="lineno">   27 </span>  <span class="decl"><span class="nottickedoff">toJSON cw = A.object</span>
+<span class="lineno">   28 </span><span class="spaces">    </span><span class="nottickedoff">[ &quot;key&quot; A..= cwKey cw</span>
+<span class="lineno">   29 </span><span class="spaces">    </span><span class="nottickedoff">, &quot;ref&quot; A..= cwRef cw</span>
+<span class="lineno">   30 </span><span class="spaces">    </span><span class="nottickedoff">]</span></span>
+<span class="lineno">   31 </span>
+<span class="lineno">   32 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">A.FromJSON CursorWire</span></span></span></span> where
+<span class="lineno">   33 </span>  <span class="decl"><span class="nottickedoff">parseJSON = A.withObject &quot;CursorWire&quot; $ \o -&gt; CursorWire</span>
+<span class="lineno">   34 </span><span class="spaces">    </span><span class="nottickedoff">&lt;$&gt; o A..: &quot;key&quot;</span>
+<span class="lineno">   35 </span><span class="spaces">    </span><span class="nottickedoff">&lt;*&gt; o A..: &quot;ref&quot;</span></span>
+<span class="lineno">   36 </span>
+<span class="lineno">   37 </span>saveCursorMap :: FilePath -&gt; Map (Text, Text) TabRef -&gt; IO ()
+<span class="lineno">   38 </span><span class="decl"><span class="nottickedoff">saveCursorMap path m =</span>
+<span class="lineno">   39 </span><span class="spaces">  </span><span class="nottickedoff">saveJsonAtomic path (A.encode (map (uncurry CursorWire) (Map.toList m)))</span></span>
+<span class="lineno">   40 </span>
+<span class="lineno">   41 </span>loadCursorMap :: FilePath -&gt; IO (Maybe (Map (Text, Text) TabRef))
+<span class="lineno">   42 </span><span class="decl"><span class="nottickedoff">loadCursorMap path = do</span>
+<span class="lineno">   43 </span><span class="spaces">  </span><span class="nottickedoff">exists &lt;- doesFileExist path</span>
+<span class="lineno">   44 </span><span class="spaces">  </span><span class="nottickedoff">if not exists</span>
+<span class="lineno">   45 </span><span class="spaces">    </span><span class="nottickedoff">then pure Nothing</span>
+<span class="lineno">   46 </span><span class="spaces">    </span><span class="nottickedoff">else do</span>
+<span class="lineno">   47 </span><span class="spaces">      </span><span class="nottickedoff">mWires &lt;- decodeFileStrict path :: IO (Maybe [CursorWire])</span>
+<span class="lineno">   48 </span><span class="spaces">      </span><span class="nottickedoff">case mWires of</span>
+<span class="lineno">   49 </span><span class="spaces">        </span><span class="nottickedoff">Nothing -&gt; do</span>
+<span class="lineno">   50 </span><span class="spaces">          </span><span class="nottickedoff">globalLogIO WarningS &quot;could not parse cursors.json; using empty cursor store&quot;</span>
+<span class="lineno">   51 </span><span class="spaces">          </span><span class="nottickedoff">pure Nothing</span>
+<span class="lineno">   52 </span><span class="spaces">        </span><span class="nottickedoff">Just ws -&gt; pure (Just (filterValid (Map.fromList [ (cwKey w, cwRef w) | w &lt;- ws ])))</span></span>
+<span class="lineno">   53 </span>
+<span class="lineno">   54 </span>filterValid :: Map (Text, Text) TabRef -&gt; Map (Text, Text) TabRef
+<span class="lineno">   55 </span><span class="decl"><span class="nottickedoff">filterValid = Map.filter validRef</span>
+<span class="lineno">   56 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">   57 </span><span class="spaces">    </span><span class="nottickedoff">validRef (BoundSession sid) = case mkSessionId (sessionIdText sid) of Right _ -&gt; True; Left _ -&gt; False</span>
+<span class="lineno">   58 </span><span class="spaces">    </span><span class="nottickedoff">validRef (BoundHarness hid) = case parseHarnessId (harnessIdToText hid) of Right _ -&gt; True; Left _ -&gt; False</span></span>
+
+</pre>
+</body>
+</html>

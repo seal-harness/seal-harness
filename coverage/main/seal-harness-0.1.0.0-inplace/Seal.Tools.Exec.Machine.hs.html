@@ -1,0 +1,208 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Tools.Exec.Machine
+<span class="lineno">    3 </span>  ( MachineRouting
+<span class="lineno">    4 </span>  , mkMachineRouting
+<span class="lineno">    5 </span>  , rtResolve
+<span class="lineno">    6 </span>  , rtSession
+<span class="lineno">    7 </span>  , UnusableReason (..)
+<span class="lineno">    8 </span>  , rtSelectable
+<span class="lineno">    9 </span>  , resolveRegistryTarget
+<span class="lineno">   10 </span>  , seedRouting
+<span class="lineno">   11 </span>  , mkStaticRouting
+<span class="lineno">   12 </span>  , MachineSlot (..)
+<span class="lineno">   13 </span>  , MachineError (..)
+<span class="lineno">   14 </span>  , UnreachableReason (..)
+<span class="lineno">   15 </span>  , renderUnreachableReason
+<span class="lineno">   16 </span>  ) where
+<span class="lineno">   17 </span>
+<span class="lineno">   18 </span>import Data.IORef (IORef, atomicModifyIORef', newIORef)
+<span class="lineno">   19 </span>import Data.Map.Strict (Map)
+<span class="lineno">   20 </span>import Data.Text (Text)
+<span class="lineno">   21 </span>import Data.Text qualified as T
+<span class="lineno">   22 </span>
+<span class="lineno">   23 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   24 </span>import Seal.Config.Machines
+<span class="lineno">   25 </span>  ( MachineName, MachineRegistry (..), MachineTarget (..), Selectable (..)
+<span class="lineno">   26 </span>  , localMachineName )
+<span class="lineno">   27 </span>import Seal.SourceControl.Clone (CloneDeps)
+<span class="lineno">   28 </span>import Seal.Tools.Exec.UntrustedIO (UntrustedIO)
+<span class="lineno">   29 </span>
+<span class="lineno">   30 </span>data MachineSlot
+<span class="lineno">   31 </span>  = SlotReady !UntrustedIO !CloneDeps
+<span class="lineno">   32 </span>  | SlotFailed !MachineError
+<span class="lineno">   33 </span>
+<span class="lineno">   34 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show MachineSlot</span></span></span></span> where
+<span class="lineno">   35 </span>  <span class="decl"><span class="istickedoff">show (SlotReady _ _) = &quot;SlotReady &lt;handle&gt; &lt;deps&gt;&quot;</span>
+<span class="lineno">   36 </span><span class="spaces">  </span><span class="istickedoff">show (SlotFailed e)  = <span class="nottickedoff">&quot;SlotFailed &quot; &lt;&gt; show e</span></span></span>
+<span class="lineno">   37 </span>
+<span class="lineno">   38 </span>instance <span class="decl"><span class="nottickedoff">Eq MachineSlot</span></span> where
+<span class="lineno">   39 </span>  <span class="decl"><span class="nottickedoff">SlotReady _ _ == SlotReady _ _ = True</span>
+<span class="lineno">   40 </span><span class="spaces">  </span><span class="nottickedoff">SlotFailed a  == SlotFailed b  = a == b</span>
+<span class="lineno">   41 </span><span class="spaces">  </span><span class="nottickedoff">_             == _             = False</span></span>
+<span class="lineno">   42 </span>
+<span class="lineno">   43 </span>data MachineError
+<span class="lineno">   44 </span>  = MachineUnknown !Text ![MachineName]
+<span class="lineno">   45 </span>  | MachineUnusable !MachineName !UnusableReason
+<span class="lineno">   46 </span>  | MachineGone !MachineName
+<span class="lineno">   47 </span>  | MachineNotPermitted !MachineName
+<span class="lineno">   48 </span>  | MachineDefaultUnset
+<span class="lineno">   49 </span>  | NoMachineSelected
+<span class="lineno">   50 </span>  | MachineUnreachable !MachineName !UnreachableReason
+<span class="lineno">   51 </span>  | MachineHostKeyChanged !MachineName
+<span class="lineno">   52 </span>  | MachineHostKeyNotTrusted !MachineName
+<span class="lineno">   53 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   54 </span>
+<span class="lineno">   55 </span>data UnusableReason
+<span class="lineno">   56 </span>  = UrrMissingHost
+<span class="lineno">   57 </span>  | UrrMissingUser
+<span class="lineno">   58 </span>  | UrrMissingWorkspace
+<span class="lineno">   59 </span>  | UrrLoopbackHost
+<span class="lineno">   60 </span>  | UrrInvalidHost
+<span class="lineno">   61 </span>  | UrrInvalidWorkspace
+<span class="lineno">   62 </span>  | UrrInvalidPort
+<span class="lineno">   63 </span>  | UrrReservedName
+<span class="lineno">   64 </span>  | UrrInvalidName
+<span class="lineno">   65 </span>  | UrrInvalidKey
+<span class="lineno">   66 </span>  | UrrUnknownAuth
+<span class="lineno">   67 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   68 </span>
+<span class="lineno">   69 </span>data UnreachableReason
+<span class="lineno">   70 </span>  = UrConnectFailed
+<span class="lineno">   71 </span>  | UrAuthRejected
+<span class="lineno">   72 </span>  | UrBootstrapFailed
+<span class="lineno">   73 </span>  | UrHostKeyUnknown
+<span class="lineno">   74 </span>  | UrSelfKeyRefused
+<span class="lineno">   75 </span>  | UrHostKeyNotRecorded
+<span class="lineno">   76 </span>  | UrProbeFailed
+<span class="lineno">   77 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   78 </span>
+<span class="lineno">   79 </span>renderUnreachableReason :: UnreachableReason -&gt; Text
+<span class="lineno">   80 </span><span class="decl"><span class="istickedoff">renderUnreachableReason = \case</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">UrConnectFailed        -&gt; &quot;could not connect&quot;</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">UrAuthRejected         -&gt; <span class="nottickedoff">&quot;the machine refused our SSH key&quot;</span></span>
+<span class="lineno">   83 </span><span class="spaces">  </span><span class="istickedoff">UrBootstrapFailed      -&gt; &quot;could not prepare the workspace&quot;</span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">UrHostKeyUnknown       -&gt; &quot;its host key is not confirmed. Confirm it from an interactive session&quot;</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">UrSelfKeyRefused       -&gt; &quot;its host key is this machine's own key&quot;</span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">UrHostKeyNotRecorded   -&gt; &quot;its host key could not be recorded&quot;</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">UrProbeFailed          -&gt; &quot;its host key could not be probed&quot;</span></span>
+<span class="lineno">   88 </span>
+<span class="lineno">   89 </span>data MachineRouting = MachineRouting
+<span class="lineno">   90 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_mrResolve</span></span></span>    :: !(MachineName -&gt; IO (Either MachineError (UntrustedIO, CloneDeps)))
+<span class="lineno">   91 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_mrSession</span></span></span>    :: !MachineName
+<span class="lineno">   92 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_mrSelectable</span></span></span> :: ![Selectable]
+<span class="lineno">   93 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_mrSeed</span></span></span>       :: !(MachineName -&gt; MachineSlot -&gt; IO ())
+<span class="lineno">   94 </span>  }
+<span class="lineno">   95 </span>
+<span class="lineno">   96 </span>mkMachineRouting
+<span class="lineno">   97 </span>  :: MachineName
+<span class="lineno">   98 </span>  -&gt; [Selectable]
+<span class="lineno">   99 </span>  -&gt; (MachineName -&gt; CloneDeps -&gt; IO (Either MachineError (UntrustedIO, CloneDeps)))
+<span class="lineno">  100 </span>  -&gt; CloneDeps
+<span class="lineno">  101 </span>  -&gt; IO MachineRouting
+<span class="lineno">  102 </span><span class="decl"><span class="istickedoff">mkMachineRouting session selectable bootstrap baseDeps = do</span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="istickedoff">cache &lt;- newIORef (Map.empty :: Map MachineName MachineSlot)</span>
+<span class="lineno">  104 </span><span class="spaces">  </span><span class="istickedoff">pure MachineRouting</span>
+<span class="lineno">  105 </span><span class="spaces">    </span><span class="istickedoff">{ _mrResolve = \name -&gt; resolveVia cache name bootstrap baseDeps</span>
+<span class="lineno">  106 </span><span class="spaces">    </span><span class="istickedoff">, _mrSession = session</span>
+<span class="lineno">  107 </span><span class="spaces">    </span><span class="istickedoff">, _mrSelectable = selectable</span>
+<span class="lineno">  108 </span><span class="spaces">    </span><span class="istickedoff">, _mrSeed = \name slot -&gt;</span>
+<span class="lineno">  109 </span><span class="spaces">        </span><span class="istickedoff">atomicModifyIORef' cache (\m -&gt; (Map.insert name slot m, ()))</span>
+<span class="lineno">  110 </span><span class="spaces">    </span><span class="istickedoff">}</span></span>
+<span class="lineno">  111 </span>
+<span class="lineno">  112 </span>resolveVia
+<span class="lineno">  113 </span>  :: IORef (Map MachineName MachineSlot)
+<span class="lineno">  114 </span>  -&gt; MachineName
+<span class="lineno">  115 </span>  -&gt; (MachineName -&gt; CloneDeps -&gt; IO (Either MachineError (UntrustedIO, CloneDeps)))
+<span class="lineno">  116 </span>  -&gt; CloneDeps
+<span class="lineno">  117 </span>  -&gt; IO (Either MachineError (UntrustedIO, CloneDeps))
+<span class="lineno">  118 </span><span class="decl"><span class="istickedoff">resolveVia cache name bootstrap baseDeps = do</span>
+<span class="lineno">  119 </span><span class="spaces">  </span><span class="istickedoff">existing &lt;- atomicModifyIORef' cache (\m -&gt; (m, Map.lookup name m))</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="istickedoff">case existing of</span>
+<span class="lineno">  121 </span><span class="spaces">    </span><span class="istickedoff">Just (SlotReady uio deps) -&gt; pure (Right (uio, deps))</span>
+<span class="lineno">  122 </span><span class="spaces">    </span><span class="istickedoff">Just (SlotFailed err)     -&gt; pure (Left err)</span>
+<span class="lineno">  123 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">  124 </span><span class="spaces">      </span><span class="istickedoff">outcome &lt;- bootstrap name baseDeps</span>
+<span class="lineno">  125 </span><span class="spaces">      </span><span class="istickedoff">case outcome of</span>
+<span class="lineno">  126 </span><span class="spaces">        </span><span class="istickedoff">Right (uio, deps) -&gt; do</span>
+<span class="lineno">  127 </span><span class="spaces">          </span><span class="istickedoff">atomicModifyIORef' cache (\m -&gt; (Map.insert name (SlotReady uio deps) m, ()))</span>
+<span class="lineno">  128 </span><span class="spaces">          </span><span class="istickedoff">pure (Right (<span class="nottickedoff">uio</span>, <span class="nottickedoff">deps</span>))</span>
+<span class="lineno">  129 </span><span class="spaces">        </span><span class="istickedoff">Left err -&gt; do</span>
+<span class="lineno">  130 </span><span class="spaces">          </span><span class="istickedoff">atomicModifyIORef' cache (\m -&gt; (Map.insert name (SlotFailed err) m, ()))</span>
+<span class="lineno">  131 </span><span class="spaces">          </span><span class="istickedoff">pure (Left err)</span></span>
+<span class="lineno">  132 </span>
+<span class="lineno">  133 </span>resolveRegistryTarget
+<span class="lineno">  134 </span>  :: MachineRegistry -&gt; Maybe MachineName -&gt; Either MachineError (MachineName, MachineTarget)
+<span class="lineno">  135 </span><span class="decl"><span class="istickedoff">resolveRegistryTarget reg mNamed =</span>
+<span class="lineno">  136 </span><span class="spaces">  </span><span class="istickedoff">case mNamed of</span>
+<span class="lineno">  137 </span><span class="spaces">    </span><span class="istickedoff">Just name -&gt; case Map.lookup name (regMachines reg) of</span>
+<span class="lineno">  138 </span><span class="spaces">      </span><span class="istickedoff">Just target -&gt; Right (name, target)</span>
+<span class="lineno">  139 </span><span class="spaces">      </span><span class="istickedoff">Nothing     -&gt; <span class="nottickedoff">Left (MachineGone name)</span></span>
+<span class="lineno">  140 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; case regDefault reg of</span>
+<span class="lineno">  141 </span><span class="spaces">      </span><span class="istickedoff">Just d -&gt; case Map.lookup d (regMachines reg) of</span>
+<span class="lineno">  142 </span><span class="spaces">        </span><span class="istickedoff">Just target -&gt; Right (d, target)</span>
+<span class="lineno">  143 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">localOrNothing</span></span>
+<span class="lineno">  144 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; localOrNothing</span>
+<span class="lineno">  145 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  146 </span><span class="spaces">    </span><span class="istickedoff">localOrNothing = case Map.lookup localMachineName (regMachines reg) of</span>
+<span class="lineno">  147 </span><span class="spaces">      </span><span class="istickedoff">Just target -&gt; Right (localMachineName, target)</span>
+<span class="lineno">  148 </span><span class="spaces">      </span><span class="istickedoff">Nothing     -&gt; Left <span class="nottickedoff">NoMachineSelected</span></span></span>
+<span class="lineno">  149 </span>
+<span class="lineno">  150 </span>rtSession :: MachineRouting -&gt; MachineName
+<span class="lineno">  151 </span><span class="decl"><span class="istickedoff">rtSession = _mrSession</span></span>
+<span class="lineno">  152 </span>
+<span class="lineno">  153 </span>rtSelectable :: MachineRouting -&gt; [Selectable]
+<span class="lineno">  154 </span><span class="decl"><span class="istickedoff">rtSelectable = _mrSelectable</span></span>
+<span class="lineno">  155 </span>
+<span class="lineno">  156 </span>rtResolve
+<span class="lineno">  157 </span>  :: MachineRouting
+<span class="lineno">  158 </span>  -&gt; MachineName
+<span class="lineno">  159 </span>  -&gt; IO (Either MachineError (UntrustedIO, CloneDeps))
+<span class="lineno">  160 </span><span class="decl"><span class="istickedoff">rtResolve = _mrResolve</span></span>
+<span class="lineno">  161 </span>
+<span class="lineno">  162 </span>seedRouting
+<span class="lineno">  163 </span>  :: MachineRouting
+<span class="lineno">  164 </span>  -&gt; [(MachineName, UntrustedIO, CloneDeps)]
+<span class="lineno">  165 </span>  -&gt; IO MachineRouting
+<span class="lineno">  166 </span><span class="decl"><span class="istickedoff">seedRouting routing entries = do</span>
+<span class="lineno">  167 </span><span class="spaces">  </span><span class="istickedoff">mapM_ (\(n, uio, deps) -&gt; _mrSeed routing n (SlotReady uio deps)) entries</span>
+<span class="lineno">  168 </span><span class="spaces">  </span><span class="istickedoff">pure routing</span></span>
+<span class="lineno">  169 </span>
+<span class="lineno">  170 </span>mkStaticRouting
+<span class="lineno">  171 </span>  :: MachineName
+<span class="lineno">  172 </span>  -&gt; [(MachineName, UntrustedIO, CloneDeps)]
+<span class="lineno">  173 </span>  -&gt; MachineRouting
+<span class="lineno">  174 </span><span class="decl"><span class="istickedoff">mkStaticRouting session entries =</span>
+<span class="lineno">  175 </span><span class="spaces">  </span><span class="istickedoff">MachineRouting</span>
+<span class="lineno">  176 </span><span class="spaces">    </span><span class="istickedoff">{ _mrResolve = \name -&gt; pure $ case lookup name static of</span>
+<span class="lineno">  177 </span><span class="spaces">        </span><span class="istickedoff">Just (uio, deps) -&gt; Right (uio, deps)</span>
+<span class="lineno">  178 </span><span class="spaces">        </span><span class="istickedoff">Nothing          -&gt; <span class="nottickedoff">Left (MachineUnknown (T.pack (show name)) [])</span></span>
+<span class="lineno">  179 </span><span class="spaces">    </span><span class="istickedoff">, _mrSession = session</span>
+<span class="lineno">  180 </span><span class="spaces">    </span><span class="istickedoff">, _mrSelectable = map <span class="nottickedoff">(SelMachine . fst)</span> static</span>
+<span class="lineno">  181 </span><span class="spaces">    </span><span class="istickedoff">, _mrSeed = \_ _ -&gt; <span class="nottickedoff">pure ()</span></span>
+<span class="lineno">  182 </span><span class="spaces">    </span><span class="istickedoff">}</span>
+<span class="lineno">  183 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  184 </span><span class="spaces">    </span><span class="istickedoff">static = [ (n, (uio, deps)) | (n, uio, deps) &lt;- entries ]</span></span>
+<span class="lineno">  185 </span>
+
+</pre>
+</body>
+</html>

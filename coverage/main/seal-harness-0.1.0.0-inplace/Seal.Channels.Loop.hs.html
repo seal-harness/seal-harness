@@ -1,0 +1,131 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Channels.Loop
+<span class="lineno">    3 </span>  ( ChannelDeps (..)
+<span class="lineno">    4 </span>  , newChannelDeps
+<span class="lineno">    5 </span>  , mkTabCloseNotifier
+<span class="lineno">    6 </span>  ) where
+<span class="lineno">    7 </span>
+<span class="lineno">    8 </span>import Network.HTTP.Client (Manager)
+<span class="lineno">    9 </span>
+<span class="lineno">   10 </span>import Seal.Channel.Cli (Backends)
+<span class="lineno">   11 </span>import Seal.Channels.Cursor (CursorStore, cursorClearAll)
+<span class="lineno">   12 </span>import Seal.Command.Provider (ProviderRuntime)
+<span class="lineno">   13 </span>import Seal.Command.Tab (TabCloseNotifier)
+<span class="lineno">   14 </span>import Seal.Config.File (RuntimeConfig)
+<span class="lineno">   15 </span>import Seal.Config.Paths (SealPaths)
+<span class="lineno">   16 </span>import Seal.Core.Types (sessionIdText)
+<span class="lineno">   17 </span>import Seal.Gateway.StreamBroker (StreamBroker)
+<span class="lineno">   18 </span>import Seal.Handles.AskReply (ApprovalCache)
+<span class="lineno">   19 </span>import Seal.Harness.Registry (HarnessRegistry)
+<span class="lineno">   20 </span>import Seal.Harness.Tmux (TmuxRunner)
+<span class="lineno">   21 </span>import Seal.Logging.Logger (SealLogger)
+<span class="lineno">   22 </span>import Seal.Session.ExecCache (SessionExecCache, newSessionExecCache)
+<span class="lineno">   23 </span>import Seal.Session.Lock
+<span class="lineno">   24 </span>  (ReplyRegistry, SessionLocks, newReplyRegistry, newSessionLocks, replyFanout)
+<span class="lineno">   25 </span>import Seal.SourceControl.AgentRegistry (AgentRegistryHandle)
+<span class="lineno">   26 </span>import Seal.SourceControl.Registry (RepoRegistryHandle)
+<span class="lineno">   27 </span>import Seal.Tabs (TabsHandle)
+<span class="lineno">   28 </span>import Seal.Tabs.Types (TabRef (..))
+<span class="lineno">   29 </span>import Seal.Tools.Exec.Abort (SessionAbortRegistry, newSessionAbortRegistry)
+<span class="lineno">   30 </span>import Seal.ISA.RepeatDetect (SessionRepeatRegistry, newSessionRepeatRegistry)
+<span class="lineno">   31 </span>import qualified Seal.Security.Policy as Policy (AutonomyLevel)
+<span class="lineno">   32 </span>import Seal.Vault.Commands (VaultRuntime)
+<span class="lineno">   33 </span>
+<span class="lineno">   34 </span>data ChannelDeps = ChannelDeps
+<span class="lineno">   35 </span>  { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdPaths</span></span></span>      :: SealPaths
+<span class="lineno">   36 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdVault</span></span></span>      :: VaultRuntime
+<span class="lineno">   37 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdRepoReg</span></span></span>    :: RepoRegistryHandle
+<span class="lineno">   38 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdAgentReg</span></span></span>   :: AgentRegistryHandle
+<span class="lineno">   39 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdProvider</span></span></span>   :: ProviderRuntime
+<span class="lineno">   40 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdBackends</span></span></span>   :: Backends
+<span class="lineno">   41 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdAutonomy</span></span></span>   :: Policy.AutonomyLevel
+<span class="lineno">   42 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdBroker</span></span></span>     :: Maybe StreamBroker
+<span class="lineno">   43 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdHarnessRegistry</span></span></span> :: HarnessRegistry
+<span class="lineno">   44 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdTmuxRunner</span></span></span>  :: TmuxRunner
+<span class="lineno">   45 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdHttpManager</span></span></span> :: Maybe Manager
+<span class="lineno">   46 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdApprovals</span></span></span>   :: ApprovalCache
+<span class="lineno">   47 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdCursors</span></span></span>     :: CursorStore
+<span class="lineno">   48 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdReplies</span></span></span>     :: ReplyRegistry
+<span class="lineno">   49 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdLocks</span></span></span>       :: SessionLocks
+<span class="lineno">   50 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdAbortReg</span></span></span>     :: SessionAbortRegistry
+<span class="lineno">   51 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdRepeatReg</span></span></span>    :: SessionRepeatRegistry
+<span class="lineno">   52 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdTabs</span></span></span>        :: TabsHandle
+<span class="lineno">   53 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdConfig</span></span></span>      :: IO RuntimeConfig
+<span class="lineno">   54 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdIsRemote</span></span></span>    :: Bool
+<span class="lineno">   55 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdLogger</span></span></span>      :: SealLogger
+<span class="lineno">   56 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cdExecCache</span></span></span>   :: SessionExecCache
+<span class="lineno">   57 </span>  }
+<span class="lineno">   58 </span>
+<span class="lineno">   59 </span>newChannelDeps
+<span class="lineno">   60 </span>  :: SealPaths -&gt; VaultRuntime -&gt; RepoRegistryHandle -&gt; AgentRegistryHandle -&gt; ProviderRuntime -&gt; Backends
+<span class="lineno">   61 </span>  -&gt; Policy.AutonomyLevel -&gt; Maybe StreamBroker
+<span class="lineno">   62 </span>  -&gt; HarnessRegistry -&gt; TmuxRunner -&gt; Maybe Manager
+<span class="lineno">   63 </span>  -&gt; ApprovalCache -&gt; IO RuntimeConfig
+<span class="lineno">   64 </span>  -&gt; Bool
+<span class="lineno">   65 </span>  -&gt; TabsHandle
+<span class="lineno">   66 </span>  -&gt; SealLogger
+<span class="lineno">   67 </span>  -&gt; CursorStore
+<span class="lineno">   68 </span>  -&gt; IO ChannelDeps
+<span class="lineno">   69 </span><span class="decl"><span class="nottickedoff">newChannelDeps paths vault repoReg agentReg provider backends autonomy broker</span>
+<span class="lineno">   70 </span><span class="spaces">               </span><span class="nottickedoff">harnessReg tmux httpMgr approvals loadCfg isRemote tabsH logger cursors = do</span>
+<span class="lineno">   71 </span><span class="spaces">  </span><span class="nottickedoff">replies &lt;- newReplyRegistry</span>
+<span class="lineno">   72 </span><span class="spaces">  </span><span class="nottickedoff">locks   &lt;- newSessionLocks</span>
+<span class="lineno">   73 </span><span class="spaces">  </span><span class="nottickedoff">abortReg &lt;- newSessionAbortRegistry</span>
+<span class="lineno">   74 </span><span class="spaces">  </span><span class="nottickedoff">repeatReg &lt;- newSessionRepeatRegistry</span>
+<span class="lineno">   75 </span><span class="spaces">  </span><span class="nottickedoff">execCache &lt;- newSessionExecCache</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="nottickedoff">pure ChannelDeps</span>
+<span class="lineno">   77 </span><span class="spaces">    </span><span class="nottickedoff">{ cdPaths      = paths</span>
+<span class="lineno">   78 </span><span class="spaces">    </span><span class="nottickedoff">, cdVault      = vault</span>
+<span class="lineno">   79 </span><span class="spaces">    </span><span class="nottickedoff">, cdRepoReg    = repoReg</span>
+<span class="lineno">   80 </span><span class="spaces">    </span><span class="nottickedoff">, cdAgentReg   = agentReg</span>
+<span class="lineno">   81 </span><span class="spaces">    </span><span class="nottickedoff">, cdProvider   = provider</span>
+<span class="lineno">   82 </span><span class="spaces">    </span><span class="nottickedoff">, cdBackends   = backends</span>
+<span class="lineno">   83 </span><span class="spaces">    </span><span class="nottickedoff">, cdAutonomy   = autonomy</span>
+<span class="lineno">   84 </span><span class="spaces">    </span><span class="nottickedoff">, cdBroker     = broker</span>
+<span class="lineno">   85 </span><span class="spaces">    </span><span class="nottickedoff">, cdHarnessRegistry = harnessReg</span>
+<span class="lineno">   86 </span><span class="spaces">    </span><span class="nottickedoff">, cdTmuxRunner  = tmux</span>
+<span class="lineno">   87 </span><span class="spaces">    </span><span class="nottickedoff">, cdHttpManager = httpMgr</span>
+<span class="lineno">   88 </span><span class="spaces">    </span><span class="nottickedoff">, cdApprovals   = approvals</span>
+<span class="lineno">   89 </span><span class="spaces">    </span><span class="nottickedoff">, cdCursors     = cursors</span>
+<span class="lineno">   90 </span><span class="spaces">    </span><span class="nottickedoff">, cdReplies     = replies</span>
+<span class="lineno">   91 </span><span class="spaces">    </span><span class="nottickedoff">, cdLocks       = locks</span>
+<span class="lineno">   92 </span><span class="spaces">    </span><span class="nottickedoff">, cdAbortReg    = abortReg</span>
+<span class="lineno">   93 </span><span class="spaces">    </span><span class="nottickedoff">, cdRepeatReg   = repeatReg</span>
+<span class="lineno">   94 </span><span class="spaces">    </span><span class="nottickedoff">, cdTabs        = tabsH</span>
+<span class="lineno">   95 </span><span class="spaces">    </span><span class="nottickedoff">, cdConfig      = loadCfg</span>
+<span class="lineno">   96 </span><span class="spaces">    </span><span class="nottickedoff">, cdIsRemote    = isRemote</span>
+<span class="lineno">   97 </span><span class="spaces">    </span><span class="nottickedoff">, cdLogger      = logger</span>
+<span class="lineno">   98 </span><span class="spaces">    </span><span class="nottickedoff">, cdExecCache   = execCache</span>
+<span class="lineno">   99 </span><span class="spaces">    </span><span class="nottickedoff">}</span></span>
+<span class="lineno">  100 </span>
+<span class="lineno">  101 </span>mkTabCloseNotifier :: CursorStore -&gt; ReplyRegistry -&gt; TabCloseNotifier
+<span class="lineno">  102 </span><span class="decl"><span class="nottickedoff">mkTabCloseNotifier cursors replies ref = case ref of</span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="nottickedoff">BoundSession sid -&gt; do</span>
+<span class="lineno">  104 </span><span class="spaces">    </span><span class="nottickedoff">replyFanout replies sid (msg sid)</span>
+<span class="lineno">  105 </span><span class="spaces">    </span><span class="nottickedoff">cursorClearAll cursors ref</span>
+<span class="lineno">  106 </span><span class="spaces">  </span><span class="nottickedoff">BoundHarness _ -&gt; pure ()</span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  108 </span><span class="spaces">    </span><span class="nottickedoff">msg sid = &quot;tab closed (session &quot; &lt;&gt; sessionIdText sid &lt;&gt; &quot;); a new tab will be created on your next message&quot;</span></span>
+
+</pre>
+</body>
+</html>

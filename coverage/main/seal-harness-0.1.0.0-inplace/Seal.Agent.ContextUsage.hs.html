@@ -1,0 +1,188 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Agent.ContextUsage
+<span class="lineno">    3 </span>  ( estimateTokenCount
+<span class="lineno">    4 </span>  , ImageCostModel (..)
+<span class="lineno">    5 </span>  , imageCostModelFor
+<span class="lineno">    6 </span>  , imageTokenEstimate
+<span class="lineno">    7 </span>  , legacyImageTokens
+<span class="lineno">    8 </span>  , TokenCost (..)
+<span class="lineno">    9 </span>  , tokenCostFor
+<span class="lineno">   10 </span>  , thinkingOnWireFor
+<span class="lineno">   11 </span>  , ContextOccupancy (..)
+<span class="lineno">   12 </span>  , ContextWarning (..)
+<span class="lineno">   13 </span>  , contextWarning
+<span class="lineno">   14 </span>  , renderContextWarning
+<span class="lineno">   15 </span>  , compactCount
+<span class="lineno">   16 </span>  ) where
+<span class="lineno">   17 </span>
+<span class="lineno">   18 </span>import Data.Aeson qualified as A
+<span class="lineno">   19 </span>import Data.ByteString.Lazy qualified as BL
+<span class="lineno">   20 </span>import Data.Text (Text)
+<span class="lineno">   21 </span>import Data.Text qualified as T
+<span class="lineno">   22 </span>
+<span class="lineno">   23 </span>import Seal.Attachment (AttachmentRef (..), ImageSize (..))
+<span class="lineno">   24 </span>import Seal.Providers.Class
+<span class="lineno">   25 </span>
+<span class="lineno">   26 </span>data ImageCostModel
+<span class="lineno">   27 </span>  = ImageCostAnthropic
+<span class="lineno">   28 </span>  | ImageCostOpenAI
+<span class="lineno">   29 </span>  | ImageCostUnknown
+<span class="lineno">   30 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   31 </span>
+<span class="lineno">   32 </span>imageCostModelFor :: Text -&gt; Text -&gt; ImageCostModel
+<span class="lineno">   33 </span><span class="decl"><span class="istickedoff">imageCostModelFor provider model</span>
+<span class="lineno">   34 </span><span class="spaces">  </span><span class="istickedoff">| T.toLower provider == &quot;anthropic&quot; || &quot;claude&quot; `T.isInfixOf` m = ImageCostAnthropic</span>
+<span class="lineno">   35 </span><span class="spaces">  </span><span class="istickedoff">| &quot;openai/&quot; `T.isPrefixOf` m || &quot;gpt-&quot; `T.isInfixOf` m</span>
+<span class="lineno">   36 </span><span class="spaces">    </span><span class="istickedoff">|| any (`T.isPrefixOf` bare) [&quot;o1&quot;, &quot;o3&quot;, &quot;o4&quot;] = ImageCostOpenAI</span>
+<span class="lineno">   37 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = ImageCostUnknown</span>
+<span class="lineno">   38 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   39 </span><span class="spaces">    </span><span class="istickedoff">m = T.toLower model</span>
+<span class="lineno">   40 </span><span class="spaces">    </span><span class="istickedoff">bare = T.takeWhileEnd (/= '/') m</span></span>
+<span class="lineno">   41 </span>
+<span class="lineno">   42 </span>data TokenCost = TokenCost
+<span class="lineno">   43 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_tokenCost_image</span></span></span>    :: !ImageCostModel
+<span class="lineno">   44 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_tokenCost_thinking</span></span></span> :: !Bool
+<span class="lineno">   45 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   46 </span>
+<span class="lineno">   47 </span>-- | Whether a provider label's encoder sends 'CbThinking' blocks on replay.
+<span class="lineno">   48 </span>-- A label table of literals because this module is io-free and must not pull
+<span class="lineno">   49 </span>-- in 'Seal.Providers.Registry'; an unknown label (a named instance) defaults
+<span class="lineno">   50 </span>-- to counted — over-estimating rather than under-estimating.
+<span class="lineno">   51 </span>thinkingOnWireFor :: Text -&gt; Bool
+<span class="lineno">   52 </span><span class="decl"><span class="istickedoff">thinkingOnWireFor label = case T.toLower label of</span>
+<span class="lineno">   53 </span><span class="spaces">  </span><span class="istickedoff">&quot;anthropic&quot;         -&gt; True</span>
+<span class="lineno">   54 </span><span class="spaces">  </span><span class="istickedoff">&quot;ollama&quot;            -&gt; True</span>
+<span class="lineno">   55 </span><span class="spaces">  </span><span class="istickedoff">&quot;ollama-cloud&quot;      -&gt; False</span>
+<span class="lineno">   56 </span><span class="spaces">  </span><span class="istickedoff">&quot;openrouter&quot;        -&gt; False</span>
+<span class="lineno">   57 </span><span class="spaces">  </span><span class="istickedoff">&quot;openai&quot;            -&gt; False</span>
+<span class="lineno">   58 </span><span class="spaces">  </span><span class="istickedoff">&quot;openai-compatible&quot; -&gt; False</span>
+<span class="lineno">   59 </span><span class="spaces">  </span><span class="istickedoff">_                   -&gt; True</span></span>
+<span class="lineno">   60 </span>
+<span class="lineno">   61 </span>tokenCostFor :: Text -&gt; Text -&gt; TokenCost
+<span class="lineno">   62 </span><span class="decl"><span class="istickedoff">tokenCostFor provider model =</span>
+<span class="lineno">   63 </span><span class="spaces">  </span><span class="istickedoff">TokenCost (imageCostModelFor provider model) (thinkingOnWireFor provider)</span></span>
+<span class="lineno">   64 </span>
+<span class="lineno">   65 </span>legacyImageTokens :: Int
+<span class="lineno">   66 </span><span class="decl"><span class="istickedoff">legacyImageTokens = 1600</span></span>
+<span class="lineno">   67 </span>
+<span class="lineno">   68 </span>imageTokenEstimate :: ImageCostModel -&gt; Maybe ImageSize -&gt; Int
+<span class="lineno">   69 </span><span class="decl"><span class="istickedoff">imageTokenEstimate _ Nothing = legacyImageTokens</span>
+<span class="lineno">   70 </span><span class="spaces"></span><span class="istickedoff">imageTokenEstimate costModel (Just (ImageSize w0 h0)) = case costModel of</span>
+<span class="lineno">   71 </span><span class="spaces">  </span><span class="istickedoff">ImageCostAnthropic -&gt; anthropic</span>
+<span class="lineno">   72 </span><span class="spaces">  </span><span class="istickedoff">ImageCostOpenAI -&gt; openai</span>
+<span class="lineno">   73 </span><span class="spaces">  </span><span class="istickedoff">ImageCostUnknown -&gt; max anthropic openai</span>
+<span class="lineno">   74 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   75 </span><span class="spaces">    </span><span class="istickedoff">w = max 1 w0</span>
+<span class="lineno">   76 </span><span class="spaces">    </span><span class="istickedoff">h = max 1 h0</span>
+<span class="lineno">   77 </span><span class="spaces">    </span><span class="istickedoff">scaled :: Double -&gt; (Double, Double) -&gt; (Double, Double)</span>
+<span class="lineno">   78 </span><span class="spaces">    </span><span class="istickedoff">scaled f (a, b) = if f &lt; 1 then (a * f, b * f) else (a, b)</span>
+<span class="lineno">   79 </span><span class="spaces">    </span><span class="istickedoff">dims = (fromIntegral w, fromIntegral h) :: (Double, Double)</span>
+<span class="lineno">   80 </span><span class="spaces">    </span><span class="istickedoff">anthropic =</span>
+<span class="lineno">   81 </span><span class="spaces">      </span><span class="istickedoff">let (aw, ah) = scaled (1568 / uncurry max dims) dims</span>
+<span class="lineno">   82 </span><span class="spaces">      </span><span class="istickedoff">in max 1 (min legacyImageTokens (ceiling (aw * ah / 750)))</span>
+<span class="lineno">   83 </span><span class="spaces">    </span><span class="istickedoff">openai =</span>
+<span class="lineno">   84 </span><span class="spaces">      </span><span class="istickedoff">let fitted = scaled (2048 / uncurry max dims) dims</span>
+<span class="lineno">   85 </span><span class="spaces">          </span><span class="istickedoff">(ow, oh) = scaled (768 / uncurry min fitted) fitted</span>
+<span class="lineno">   86 </span><span class="spaces">          </span><span class="istickedoff">tiles = (ceiling (ow / 512) :: Int) * ceiling (oh / 512)</span>
+<span class="lineno">   87 </span><span class="spaces">      </span><span class="istickedoff">in 85 + 170 * tiles</span></span>
+<span class="lineno">   88 </span>
+<span class="lineno">   89 </span>tshow :: Show a =&gt; a -&gt; Text
+<span class="lineno">   90 </span><span class="decl"><span class="istickedoff">tshow = T.pack . show</span></span>
+<span class="lineno">   91 </span>
+<span class="lineno">   92 </span>data ContextOccupancy = ContextOccupancy
+<span class="lineno">   93 </span>  { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_contextOccupancy_used</span></span></span>   :: !Int
+<span class="lineno">   94 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_contextOccupancy_window</span></span></span> :: !Int
+<span class="lineno">   95 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   96 </span>
+<span class="lineno">   97 </span>data ContextWarning = ContextWarning
+<span class="lineno">   98 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_contextWarning_percent</span></span></span> :: !Int
+<span class="lineno">   99 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_contextWarning_used</span></span></span>    :: !Int
+<span class="lineno">  100 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_contextWarning_window</span></span></span>  :: !Int
+<span class="lineno">  101 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  102 </span>
+<span class="lineno">  103 </span>contextWarning :: Int -&gt; Maybe ContextOccupancy -&gt; Maybe ContextWarning
+<span class="lineno">  104 </span><span class="decl"><span class="istickedoff">contextWarning threshold mOcc</span>
+<span class="lineno">  105 </span><span class="spaces">  </span><span class="istickedoff">| threshold &lt; 1 || threshold &gt; 100 = Nothing</span>
+<span class="lineno">  106 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = case mOcc of</span>
+<span class="lineno">  107 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; Nothing</span>
+<span class="lineno">  108 </span><span class="spaces">      </span><span class="istickedoff">Just (ContextOccupancy used window)</span>
+<span class="lineno">  109 </span><span class="spaces">        </span><span class="istickedoff">| window &lt;= 0 -&gt; Nothing</span>
+<span class="lineno">  110 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlyfalse">used &lt; 0</span>    -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  111 </span><span class="spaces">        </span><span class="istickedoff">| percent &gt;= threshold -&gt; Just (ContextWarning percent used window)</span>
+<span class="lineno">  112 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; Nothing</span>
+<span class="lineno">  113 </span><span class="spaces">        </span><span class="istickedoff">where</span>
+<span class="lineno">  114 </span><span class="spaces">          </span><span class="istickedoff">percent = min 100 ((2 * used * 100 + window) `div` (2 * window))</span></span>
+<span class="lineno">  115 </span>
+<span class="lineno">  116 </span>renderContextWarning :: ContextWarning -&gt; Text
+<span class="lineno">  117 </span><span class="decl"><span class="istickedoff">renderContextWarning (ContextWarning percent used window) =</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">&quot;This session is at &quot; &lt;&gt; tshow percent &lt;&gt; &quot;% of the model's context window (&quot;</span>
+<span class="lineno">  119 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; compactCount used &lt;&gt; &quot; of &quot; &lt;&gt; compactCount window</span>
+<span class="lineno">  120 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; &quot;). Older messages may start being dropped. Start a new session when you \</span>
+<span class="lineno">  121 </span><span class="spaces">       </span><span class="istickedoff">\can.&quot;</span></span>
+<span class="lineno">  122 </span>
+<span class="lineno">  123 </span>compactCount :: Int -&gt; Text
+<span class="lineno">  124 </span><span class="decl"><span class="istickedoff">compactCount n</span>
+<span class="lineno">  125 </span><span class="spaces">  </span><span class="istickedoff">| n &lt; 1000 = tshow n</span>
+<span class="lineno">  126 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = go (fromIntegral n / 1000 :: Double) (&quot;k&quot; :: Text) [&quot;M&quot;, &quot;B&quot;]</span>
+<span class="lineno">  127 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  128 </span><span class="spaces">    </span><span class="istickedoff">go :: Double -&gt; Text -&gt; [Text] -&gt; Text</span>
+<span class="lineno">  129 </span><span class="spaces">    </span><span class="istickedoff">go shown unit units = case units of</span>
+<span class="lineno">  130 </span><span class="spaces">      </span><span class="istickedoff">(next : rest) | tenths shown &gt;= 10000 -&gt; go (fromIntegral (tenths shown) / 10000) next rest</span>
+<span class="lineno">  131 </span><span class="spaces">      </span><span class="istickedoff">_                                     -&gt; trim shown &lt;&gt; unit</span>
+<span class="lineno">  132 </span><span class="spaces">    </span><span class="istickedoff">tenths :: Double -&gt; Integer</span>
+<span class="lineno">  133 </span><span class="spaces">    </span><span class="istickedoff">tenths x = round (x * 10)</span>
+<span class="lineno">  134 </span><span class="spaces">    </span><span class="istickedoff">trim :: Double -&gt; Text</span>
+<span class="lineno">  135 </span><span class="spaces">    </span><span class="istickedoff">trim x</span>
+<span class="lineno">  136 </span><span class="spaces">      </span><span class="istickedoff">| tenths x `mod` 10 == 0 = tshow (tenths x `div` 10)</span>
+<span class="lineno">  137 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = T.pack (show (fromIntegral (tenths x) / 10 :: Double))</span></span>
+<span class="lineno">  138 </span>
+<span class="lineno">  139 </span>estimateTokenCount :: TokenCost -&gt; Maybe Text -&gt; [Message] -&gt; [ToolDefinition] -&gt; Int
+<span class="lineno">  140 </span><span class="decl"><span class="istickedoff">estimateTokenCount cost mSystem msgs tools =</span>
+<span class="lineno">  141 </span><span class="spaces">  </span><span class="istickedoff">systemTokens + toolTokens + messageTokens</span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  143 </span><span class="spaces">    </span><span class="istickedoff">systemTokens = maybe 0 textTokens mSystem</span>
+<span class="lineno">  144 </span><span class="spaces">    </span><span class="istickedoff">toolTokens = sum (map toolTokens' tools)</span>
+<span class="lineno">  145 </span><span class="spaces">    </span><span class="istickedoff">messageTokens = sum (map messageTokens' msgs)</span>
+<span class="lineno">  146 </span><span class="spaces">    </span><span class="istickedoff">textTokens t = if T.null t then 0 else max 1 (T.length t `div` 4)</span>
+<span class="lineno">  147 </span><span class="spaces">    </span><span class="istickedoff">toolTokens' td =</span>
+<span class="lineno">  148 </span><span class="spaces">      </span><span class="istickedoff">let bs = A.encode td</span>
+<span class="lineno">  149 </span><span class="spaces">          </span><span class="istickedoff">charLen = BL.length bs</span>
+<span class="lineno">  150 </span><span class="spaces">      </span><span class="istickedoff">in if <span class="tickonlyfalse">charLen == 0</span> then <span class="nottickedoff">0</span> else max 1 (fromIntegral charLen `div` 4)</span>
+<span class="lineno">  151 </span><span class="spaces">    </span><span class="istickedoff">messageTokens' (Message _ blocks) =</span>
+<span class="lineno">  152 </span><span class="spaces">      </span><span class="istickedoff">sum (map blockTokens' blocks)</span>
+<span class="lineno">  153 </span><span class="spaces">    </span><span class="istickedoff">blockTokens' (CbText t) = textTokens t</span>
+<span class="lineno">  154 </span><span class="spaces">    </span><span class="istickedoff">blockTokens' (CbThinking t) =</span>
+<span class="lineno">  155 </span><span class="spaces">      </span><span class="istickedoff">if _tokenCost_thinking cost then textTokens t else 0</span>
+<span class="lineno">  156 </span><span class="spaces">    </span><span class="istickedoff">blockTokens' (CbToolUse _ _ v) =</span>
+<span class="lineno">  157 </span><span class="spaces">      </span><span class="istickedoff">let bs = A.encode v</span>
+<span class="lineno">  158 </span><span class="spaces">          </span><span class="istickedoff">charLen = BL.length bs</span>
+<span class="lineno">  159 </span><span class="spaces">      </span><span class="istickedoff">in if <span class="tickonlyfalse">charLen == 0</span> then <span class="nottickedoff">0</span> else max 1 (fromIntegral charLen `div` 4)</span>
+<span class="lineno">  160 </span><span class="spaces">    </span><span class="istickedoff">blockTokens' (CbToolResult _ parts _) =</span>
+<span class="lineno">  161 </span><span class="spaces">      </span><span class="istickedoff">sum (map partTokens' parts)</span>
+<span class="lineno">  162 </span><span class="spaces">    </span><span class="istickedoff">blockTokens' (CbAttachment ref d) = case attachmentPart ref d of</span>
+<span class="lineno">  163 </span><span class="spaces">      </span><span class="istickedoff">PartImage _ _ -&gt; imageTokenEstimate (_tokenCost_image cost) (_attachmentRef_pixels ref)</span>
+<span class="lineno">  164 </span><span class="spaces">      </span><span class="istickedoff">PartText t -&gt; <span class="nottickedoff">textTokens t</span></span>
+<span class="lineno">  165 </span><span class="spaces">    </span><span class="istickedoff">partTokens' (TrpText t) = textTokens t</span></span>
+
+</pre>
+</body>
+</html>

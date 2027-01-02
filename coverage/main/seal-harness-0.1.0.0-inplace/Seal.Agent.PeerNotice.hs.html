@@ -1,0 +1,225 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Agent.PeerNotice
+<span class="lineno">    3 </span>  ( PeerState (..)
+<span class="lineno">    4 </span>  , PeerQuestion (..)
+<span class="lineno">    5 </span>  , PeerNotice (..)
+<span class="lineno">    6 </span>  , peerNoticeMessage
+<span class="lineno">    7 </span>  , gateOpcodeOf
+<span class="lineno">    8 </span>  , resultTextFor
+<span class="lineno">    9 </span>  ) where
+<span class="lineno">   10 </span>
+<span class="lineno">   11 </span>import Data.Char (GeneralCategory (..), generalCategory, isAsciiLower, isAsciiUpper, isDigit)
+<span class="lineno">   12 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   13 </span>import Data.Text (Text)
+<span class="lineno">   14 </span>import Data.Text qualified as T
+<span class="lineno">   15 </span>
+<span class="lineno">   16 </span>import Seal.Core.Types (SessionId, sessionIdText)
+<span class="lineno">   17 </span>
+<span class="lineno">   18 </span>data PeerState
+<span class="lineno">   19 </span>  = PeerIdle
+<span class="lineno">   20 </span>  | PeerAsking
+<span class="lineno">   21 </span>  | PeerFailed
+<span class="lineno">   22 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   23 </span>
+<span class="lineno">   24 </span>data PeerQuestion = PeerQuestion
+<span class="lineno">   25 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">pqText</span></span></span>       :: !(Maybe Text)
+<span class="lineno">   26 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pqGateOpcode</span></span></span> :: !(Maybe Text)
+<span class="lineno">   27 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   28 </span>
+<span class="lineno">   29 </span>data PeerNotice = PeerNotice
+<span class="lineno">   30 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">pnPeer</span></span></span>     :: !SessionId
+<span class="lineno">   31 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pnTitle</span></span></span>    :: !(Maybe Text)
+<span class="lineno">   32 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pnAgent</span></span></span>    :: !(Maybe Text)
+<span class="lineno">   33 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pnState</span></span></span>    :: !PeerState
+<span class="lineno">   34 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pnReply</span></span></span>    :: !(Maybe Text)
+<span class="lineno">   35 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pnQuestion</span></span></span> :: !(Maybe PeerQuestion)
+<span class="lineno">   36 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pnCause</span></span></span>    :: !(Maybe Text)
+<span class="lineno">   37 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   38 </span>
+<span class="lineno">   39 </span>peerNoticeMessage :: PeerNotice -&gt; Text
+<span class="lineno">   40 </span><span class="decl"><span class="istickedoff">peerNoticeMessage n =</span>
+<span class="lineno">   41 </span><span class="spaces">  </span><span class="istickedoff">T.intercalate &quot;\n&quot; (header : agentLine : body) &lt;&gt; &quot;\n&quot;</span>
+<span class="lineno">   42 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   43 </span><span class="spaces">    </span><span class="istickedoff">sid = sessionIdText (pnPeer n)</span>
+<span class="lineno">   44 </span><span class="spaces">    </span><span class="istickedoff">stateWord = case pnState n of</span>
+<span class="lineno">   45 </span><span class="spaces">      </span><span class="istickedoff">PeerIdle   -&gt; &quot; is waiting for input&quot;</span>
+<span class="lineno">   46 </span><span class="spaces">      </span><span class="istickedoff">PeerAsking -&gt; &quot; is waiting for an answer&quot;</span>
+<span class="lineno">   47 </span><span class="spaces">      </span><span class="istickedoff">PeerFailed -&gt; &quot; failed&quot;</span>
+<span class="lineno">   48 </span><span class="spaces">    </span><span class="istickedoff">header = &quot;[session &quot; &lt;&gt; sid &lt;&gt; titled &lt;&gt; stateWord &lt;&gt; &quot;]&quot;</span>
+<span class="lineno">   49 </span><span class="spaces">    </span><span class="istickedoff">titled = case fmap cleanTitle (pnTitle n) of</span>
+<span class="lineno">   50 </span><span class="spaces">      </span><span class="istickedoff">Just t | <span class="tickonlytrue">not (T.null t)</span> -&gt; &quot; \&quot;&quot; &lt;&gt; t &lt;&gt; &quot;\&quot;&quot;</span>
+<span class="lineno">   51 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; case agent n of</span>
+<span class="lineno">   52 </span><span class="spaces">             </span><span class="istickedoff">Just a  -&gt; &quot; &quot; &lt;&gt; a</span>
+<span class="lineno">   53 </span><span class="spaces">             </span><span class="istickedoff">Nothing -&gt; &quot;&quot;</span>
+<span class="lineno">   54 </span><span class="spaces">    </span><span class="istickedoff">agentLine = &quot;agent=&quot; &lt;&gt; fromMaybe &quot;&quot; (agent n) &lt;&gt; &quot; child_session=&quot; &lt;&gt; sid</span>
+<span class="lineno">   55 </span><span class="spaces">    </span><span class="istickedoff">body = case pnState n of</span>
+<span class="lineno">   56 </span><span class="spaces">      </span><span class="istickedoff">PeerIdle   -&gt; idleBody n</span>
+<span class="lineno">   57 </span><span class="spaces">      </span><span class="istickedoff">PeerAsking -&gt; askingBody n</span>
+<span class="lineno">   58 </span><span class="spaces">      </span><span class="istickedoff">PeerFailed -&gt; failedBody n</span></span>
+<span class="lineno">   59 </span>
+<span class="lineno">   60 </span>idleBody :: PeerNotice -&gt; [Text]
+<span class="lineno">   61 </span><span class="decl"><span class="istickedoff">idleBody n =</span>
+<span class="lineno">   62 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;It finished its turn and has nobody to answer.&quot;</span>
+<span class="lineno">   63 </span><span class="spaces">  </span><span class="istickedoff">, &quot;&quot;</span>
+<span class="lineno">   64 </span><span class="spaces">  </span><span class="istickedoff">] &lt;&gt; replyBlock n</span>
+<span class="lineno">   65 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; [ &quot;&quot;</span>
+<span class="lineno">   66 </span><span class="spaces">     </span><span class="istickedoff">, &quot;Reply with SESSION_SEND to &quot; &lt;&gt; sessionIdText (pnPeer n)</span>
+<span class="lineno">   67 </span><span class="spaces">       </span><span class="istickedoff">&lt;&gt; &quot;, or NO_REPLY if no action is needed.&quot;</span>
+<span class="lineno">   68 </span><span class="spaces">     </span><span class="istickedoff">]</span></span>
+<span class="lineno">   69 </span>
+<span class="lineno">   70 </span>askingBody :: PeerNotice -&gt; [Text]
+<span class="lineno">   71 </span><span class="decl"><span class="istickedoff">askingBody n = case pnQuestion n of</span>
+<span class="lineno">   72 </span><span class="spaces">  </span><span class="istickedoff">Just q | Just op &lt;- pqGateOpcode q -&gt; gateBody (Just (cleanField op))</span>
+<span class="lineno">   73 </span><span class="spaces">  </span><span class="istickedoff">Just q | Just t &lt;- pqText q -&gt; questionBody (pnPeer n) t</span>
+<span class="lineno">   74 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; gateBody Nothing</span></span>
+<span class="lineno">   75 </span>
+<span class="lineno">   76 </span>gateBody :: Maybe Text -&gt; [Text]
+<span class="lineno">   77 </span><span class="decl"><span class="istickedoff">gateBody mOp =</span>
+<span class="lineno">   78 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;It is waiting for approval to run &quot; &lt;&gt; name</span>
+<span class="lineno">   79 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; &quot; and cannot continue until a person&quot;</span>
+<span class="lineno">   80 </span><span class="spaces">  </span><span class="istickedoff">, &quot;approves it. You cannot approve it for them.&quot;</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">, &quot;&quot;</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">, &quot;NO_REPLY.&quot;</span>
+<span class="lineno">   83 </span><span class="spaces">  </span><span class="istickedoff">]</span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   85 </span><span class="spaces">    </span><span class="istickedoff">name = case mOp of</span>
+<span class="lineno">   86 </span><span class="spaces">      </span><span class="istickedoff">Just o | not (T.null o) -&gt; o</span>
+<span class="lineno">   87 </span><span class="spaces">      </span><span class="istickedoff">_                       -&gt; &quot;an approval&quot;</span></span>
+<span class="lineno">   88 </span>
+<span class="lineno">   89 </span>questionBody :: SessionId -&gt; Text -&gt; [Text]
+<span class="lineno">   90 </span><span class="decl"><span class="istickedoff">questionBody sid q =</span>
+<span class="lineno">   91 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;It asked a question and cannot continue until someone answers it.&quot;</span>
+<span class="lineno">   92 </span><span class="spaces">  </span><span class="istickedoff">, &quot;&quot;</span>
+<span class="lineno">   93 </span><span class="spaces">  </span><span class="istickedoff">, &quot;Question (1 open):&quot;</span>
+<span class="lineno">   94 </span><span class="spaces">  </span><span class="istickedoff">] &lt;&gt; prefixedBlock pqQuestionCap (T.strip (cleanField q))</span>
+<span class="lineno">   95 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; [ &quot;&quot;</span>
+<span class="lineno">   96 </span><span class="spaces">       </span><span class="istickedoff">, &quot;Reply with SESSION_SEND mode=\&quot;answer\&quot; to &quot; &lt;&gt; sessionIdText sid</span>
+<span class="lineno">   97 </span><span class="spaces">         </span><span class="istickedoff">&lt;&gt; &quot; to answer it,&quot;</span>
+<span class="lineno">   98 </span><span class="spaces">       </span><span class="istickedoff">, &quot;or NO_REPLY if the person should answer instead.&quot;</span>
+<span class="lineno">   99 </span><span class="spaces">       </span><span class="istickedoff">]</span></span>
+<span class="lineno">  100 </span>
+<span class="lineno">  101 </span>failedBody :: PeerNotice -&gt; [Text]
+<span class="lineno">  102 </span><span class="decl"><span class="istickedoff">failedBody n =</span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;Its last turn failed: &quot; &lt;&gt; cause n &lt;&gt; &quot;.&quot;</span>
+<span class="lineno">  104 </span><span class="spaces">  </span><span class="istickedoff">, &quot;&quot;</span>
+<span class="lineno">  105 </span><span class="spaces">  </span><span class="istickedoff">, &quot;Reply with SESSION_SEND to &quot; &lt;&gt; sessionIdText (pnPeer n)</span>
+<span class="lineno">  106 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; &quot; to start it again, or NO_REPLY&quot;</span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">, &quot;if no action is needed.&quot;</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">]</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  110 </span><span class="spaces">    </span><span class="istickedoff">cause p = case fmap cleanField (pnCause p) of</span>
+<span class="lineno">  111 </span><span class="spaces">      </span><span class="istickedoff">Just c | <span class="tickonlytrue">not (T.null c)</span> -&gt; c</span>
+<span class="lineno">  112 </span><span class="spaces">      </span><span class="istickedoff">_                       -&gt; <span class="nottickedoff">&quot;unknown error&quot;</span></span></span>
+<span class="lineno">  113 </span>
+<span class="lineno">  114 </span>replyBlock :: PeerNotice -&gt; [Text]
+<span class="lineno">  115 </span><span class="decl"><span class="istickedoff">replyBlock n = case fmap (T.strip . cleanReply) (pnReply n) of</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">Just r | <span class="tickonlytrue">not (T.null r)</span> -&gt;</span>
+<span class="lineno">  117 </span><span class="spaces">    </span><span class="istickedoff">[&quot;Its last reply:&quot;] &lt;&gt; prefixedBlock replyCap r</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; []</span></span>
+<span class="lineno">  119 </span>
+<span class="lineno">  120 </span>cleanField :: Text -&gt; Text
+<span class="lineno">  121 </span><span class="decl"><span class="istickedoff">cleanField = neutralise . T.filter keep . collapseNewlines</span>
+<span class="lineno">  122 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  123 </span><span class="spaces">    </span><span class="istickedoff">keep c = case generalCategory c of</span>
+<span class="lineno">  124 </span><span class="spaces">      </span><span class="istickedoff">Control            -&gt; False</span>
+<span class="lineno">  125 </span><span class="spaces">      </span><span class="istickedoff">Format             -&gt; False</span>
+<span class="lineno">  126 </span><span class="spaces">      </span><span class="istickedoff">LineSeparator      -&gt; <span class="nottickedoff">False</span></span>
+<span class="lineno">  127 </span><span class="spaces">      </span><span class="istickedoff">ParagraphSeparator -&gt; <span class="nottickedoff">False</span></span>
+<span class="lineno">  128 </span><span class="spaces">      </span><span class="istickedoff">_                  -&gt; c /= '\n' &amp;&amp; c /= '\r'</span></span>
+<span class="lineno">  129 </span>
+<span class="lineno">  130 </span>collapseNewlines :: Text -&gt; Text
+<span class="lineno">  131 </span><span class="decl"><span class="istickedoff">collapseNewlines = T.map (\c -&gt; if c == '\n' || c == '\r' then ' ' else c)</span></span>
+<span class="lineno">  132 </span>
+<span class="lineno">  133 </span>neutralise :: Text -&gt; Text
+<span class="lineno">  134 </span><span class="decl"><span class="istickedoff">neutralise = T.map f</span>
+<span class="lineno">  135 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  136 </span><span class="spaces">    </span><span class="istickedoff">f '[' = '('</span>
+<span class="lineno">  137 </span><span class="spaces">    </span><span class="istickedoff">f ']' = ')'</span>
+<span class="lineno">  138 </span><span class="spaces">    </span><span class="istickedoff">f '&quot;' = '\''</span>
+<span class="lineno">  139 </span><span class="spaces">    </span><span class="istickedoff">f c   = c</span></span>
+<span class="lineno">  140 </span>
+<span class="lineno">  141 </span>cleanTitle :: Text -&gt; Text
+<span class="lineno">  142 </span><span class="decl"><span class="istickedoff">cleanTitle = T.strip . cleanField</span></span>
+<span class="lineno">  143 </span>
+<span class="lineno">  144 </span>cleanReply :: Text -&gt; Text
+<span class="lineno">  145 </span><span class="decl"><span class="istickedoff">cleanReply = T.filter keep</span>
+<span class="lineno">  146 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  147 </span><span class="spaces">    </span><span class="istickedoff">keep c = c == '\n' || c == '\t' || case generalCategory c of</span>
+<span class="lineno">  148 </span><span class="spaces">      </span><span class="istickedoff">Control            -&gt; <span class="nottickedoff">False</span></span>
+<span class="lineno">  149 </span><span class="spaces">      </span><span class="istickedoff">Format             -&gt; <span class="nottickedoff">False</span></span>
+<span class="lineno">  150 </span><span class="spaces">      </span><span class="istickedoff">LineSeparator      -&gt; <span class="nottickedoff">False</span></span>
+<span class="lineno">  151 </span><span class="spaces">      </span><span class="istickedoff">ParagraphSeparator -&gt; <span class="nottickedoff">False</span></span>
+<span class="lineno">  152 </span><span class="spaces">      </span><span class="istickedoff">_                  -&gt; True</span></span>
+<span class="lineno">  153 </span>
+<span class="lineno">  154 </span>replyCap :: Int
+<span class="lineno">  155 </span><span class="decl"><span class="istickedoff">replyCap = 600</span></span>
+<span class="lineno">  156 </span>
+<span class="lineno">  157 </span>pqQuestionCap :: Int
+<span class="lineno">  158 </span><span class="decl"><span class="istickedoff">pqQuestionCap = 240</span></span>
+<span class="lineno">  159 </span>
+<span class="lineno">  160 </span>prefixedBlock :: Int -&gt; Text -&gt; [Text]
+<span class="lineno">  161 </span><span class="decl"><span class="istickedoff">prefixedBlock cap t =</span>
+<span class="lineno">  162 </span><span class="spaces">  </span><span class="istickedoff">map (&quot;| &quot; &lt;&gt;) (T.lines body) &lt;&gt; [&quot;[content truncated]&quot; | cut]</span>
+<span class="lineno">  163 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  164 </span><span class="spaces">    </span><span class="istickedoff">(body, cut) = capText cap t</span></span>
+<span class="lineno">  165 </span>
+<span class="lineno">  166 </span>capText :: Int -&gt; Text -&gt; (Text, Bool)
+<span class="lineno">  167 </span><span class="decl"><span class="istickedoff">capText cap t</span>
+<span class="lineno">  168 </span><span class="spaces">  </span><span class="istickedoff">| T.length t &lt;= cap = (t, False)</span>
+<span class="lineno">  169 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = (T.take (cap - T.length truncationMarker) t, True)</span></span>
+<span class="lineno">  170 </span>
+<span class="lineno">  171 </span>truncationMarker :: Text
+<span class="lineno">  172 </span><span class="decl"><span class="istickedoff">truncationMarker = &quot;\n[content truncated]&quot;</span></span>
+<span class="lineno">  173 </span>
+<span class="lineno">  174 </span>-- | Pull the opcode out of a confirmation prompt
+<span class="lineno">  175 </span>-- (@\&quot;Allow \&lt;NAME\&gt; \&lt;json&gt;? [y/N] \&quot;@).
+<span class="lineno">  176 </span>--
+<span class="lineno">  177 </span>-- The prompt's JSON is the opcode's tool input, which a notice must never
+<span class="lineno">  178 </span>-- carry, so only the leading token is read, and only from a prompt that is
+<span class="lineno">  179 </span>-- shaped like a gate (it ends @? [y/N]@). Anything else gives 'Nothing'.
+<span class="lineno">  180 </span>gateOpcodeOf :: Text -&gt; Maybe Text
+<span class="lineno">  181 </span><span class="decl"><span class="istickedoff">gateOpcodeOf t</span>
+<span class="lineno">  182 </span><span class="spaces">  </span><span class="istickedoff">| not (T.isSuffixOf &quot;? [y/N]&quot; (T.strip t)) = Nothing</span>
+<span class="lineno">  183 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = case T.words (T.strip t) of</span>
+<span class="lineno">  184 </span><span class="spaces">      </span><span class="istickedoff">(&quot;Allow&quot; : name : _) | <span class="tickonlytrue">validOpcode name</span> -&gt; Just name</span>
+<span class="lineno">  185 </span><span class="spaces">      </span><span class="istickedoff">_                                        -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  186 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  187 </span><span class="spaces">    </span><span class="istickedoff">validOpcode = T.all (\c -&gt; isAsciiUpper c || isAsciiLower c || isDigit c || c == '_')</span></span>
+<span class="lineno">  188 </span>
+<span class="lineno">  189 </span>resultTextFor :: Bool -&gt; Text
+<span class="lineno">  190 </span><span class="decl"><span class="istickedoff">resultTextFor on</span>
+<span class="lineno">  191 </span><span class="spaces">  </span><span class="istickedoff">| on = T.unlines</span>
+<span class="lineno">  192 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;You will be told when this session stops thinking and is waiting for input.&quot;</span>
+<span class="lineno">  193 </span><span class="spaces">      </span><span class="istickedoff">, &quot;Use SESSION_GET with the session_id to read its transcript.&quot;</span>
+<span class="lineno">  194 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  195 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = T.unlines</span>
+<span class="lineno">  196 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;You will NOT be told when this session stops thinking — notifications are off for it. Use SESSION_GET with the session_id to read its transcript.&quot;</span>
+<span class="lineno">  197 </span><span class="spaces">      </span><span class="istickedoff">]</span></span>
+<span class="lineno">  198 </span>
+<span class="lineno">  199 </span>agent :: PeerNotice -&gt; Maybe Text
+<span class="lineno">  200 </span><span class="decl"><span class="istickedoff">agent n = case fmap cleanField (pnAgent n) of</span>
+<span class="lineno">  201 </span><span class="spaces">  </span><span class="istickedoff">Just a | <span class="tickonlytrue">not (T.null a)</span> -&gt; Just a</span>
+<span class="lineno">  202 </span><span class="spaces">  </span><span class="istickedoff">_                       -&gt; Nothing</span></span>
+
+</pre>
+</body>
+</html>

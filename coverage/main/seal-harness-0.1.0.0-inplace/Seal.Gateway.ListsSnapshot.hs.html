@@ -1,0 +1,81 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Gateway.ListsSnapshot
+<span class="lineno">    3 </span>  ( ListsSnapshotWire (..)
+<span class="lineno">    4 </span>  , buildListsSnapshot
+<span class="lineno">    5 </span>  ) where
+<span class="lineno">    6 </span>
+<span class="lineno">    7 </span>import Data.Set (Set)
+<span class="lineno">    8 </span>import qualified Data.Set as Set
+<span class="lineno">    9 </span>import Data.Text qualified as T
+<span class="lineno">   10 </span>import Data.Time (diffUTCTime, getCurrentTime)
+<span class="lineno">   11 </span>
+<span class="lineno">   12 </span>import Control.Concurrent.Async (mapConcurrently)
+<span class="lineno">   13 </span>
+<span class="lineno">   14 </span>import Katip (Severity (..), ls)
+<span class="lineno">   15 </span>
+<span class="lineno">   16 </span>import Seal.Config.Paths (SealPaths)
+<span class="lineno">   17 </span>import Seal.Logging.Global (globalLogIO)
+<span class="lineno">   18 </span>import Seal.Gateway.Types.Core (SessionId, sessionIdText)
+<span class="lineno">   19 </span>import Seal.Gateway.Types.ListsSnapshot (ListsSnapshotWire (..))
+<span class="lineno">   20 </span>import Seal.Gateway.SessionJson
+<span class="lineno">   21 </span>  (resolveFallbackMachine, sessionInfoJsonWithSnippet, tabToJson)
+<span class="lineno">   22 </span>import Seal.Session.Store (listSessions)
+<span class="lineno">   23 </span>import Seal.Tabs (snapshotTabs, TabsHandle)
+<span class="lineno">   24 </span>import Seal.Tabs.Partition (PartitionedSessions (..), limitSessions, partitionSessions)
+<span class="lineno">   25 </span>import Seal.Tabs.Types (tlTabs)
+<span class="lineno">   26 </span>
+<span class="lineno">   27 </span>sentSessionLimit :: Int
+<span class="lineno">   28 </span><span class="decl"><span class="istickedoff">sentSessionLimit = 100</span></span>
+<span class="lineno">   29 </span>
+<span class="lineno">   30 </span>buildListsSnapshot :: TabsHandle -&gt; SealPaths -&gt; Set SessionId -&gt; Set SessionId -&gt; Set SessionId -&gt; Set SessionId -&gt; IO ListsSnapshotWire
+<span class="lineno">   31 </span><span class="decl"><span class="istickedoff">buildListsSnapshot tabsH paths thinkingSids workingSids needsYouSids failedSids = do</span>
+<span class="lineno">   32 </span><span class="spaces">  </span><span class="istickedoff">startedAt &lt;- getCurrentTime</span>
+<span class="lineno">   33 </span><span class="spaces">  </span><span class="istickedoff">tl &lt;- snapshotTabs tabsH</span>
+<span class="lineno">   34 </span><span class="spaces">  </span><span class="istickedoff">let tabsJson = map tabToJson (tlTabs tl)</span>
+<span class="lineno">   35 </span><span class="spaces">  </span><span class="istickedoff">recent   &lt;- listSessions paths</span>
+<span class="lineno">   36 </span><span class="spaces">  </span><span class="istickedoff">let ps = partitionSessions tl recent</span>
+<span class="lineno">   37 </span><span class="spaces">      </span><span class="istickedoff">keep = Set.unions [thinkingSids, workingSids, needsYouSids, failedSids]</span>
+<span class="lineno">   38 </span><span class="spaces">      </span><span class="istickedoff">bounded = ps</span>
+<span class="lineno">   39 </span><span class="spaces">        </span><span class="istickedoff">{ psRecentSessions = limitSessions keep sentSessionLimit (psRecentSessions ps)</span>
+<span class="lineno">   40 </span><span class="spaces">        </span><span class="istickedoff">}</span>
+<span class="lineno">   41 </span><span class="spaces">  </span><span class="istickedoff">machineFallback &lt;- resolveFallbackMachine paths</span>
+<span class="lineno">   42 </span><span class="spaces">  </span><span class="istickedoff">recentJson   &lt;- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psRecentSessions bounded)</span>
+<span class="lineno">   43 </span><span class="spaces">  </span><span class="istickedoff">tabbedJson   &lt;- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psTabSessions bounded)</span>
+<span class="lineno">   44 </span><span class="spaces">  </span><span class="istickedoff">finishedAt &lt;- getCurrentTime</span>
+<span class="lineno">   45 </span><span class="spaces">  </span><span class="istickedoff">globalLogIO <span class="nottickedoff">InfoS</span> <span class="nottickedoff">(ls (&quot;[lists] buildListsSnapshot sessions recent=&quot;</span></span>
+<span class="lineno">   46 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; T.pack (show (length recentJson))</span></span>
+<span class="lineno">   47 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; tabbed=&quot; &lt;&gt; T.pack (show (length tabbedJson)) &lt;&gt; &quot; in &quot;</span></span>
+<span class="lineno">   48 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; T.pack (show (round (realToFrac (diffUTCTime finishedAt startedAt) * 1000 :: Double) :: Int))</span></span>
+<span class="lineno">   49 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;ms&quot;))</span></span>
+<span class="lineno">   50 </span><span class="spaces">  </span><span class="istickedoff">pure ListsSnapshotWire</span>
+<span class="lineno">   51 </span><span class="spaces">    </span><span class="istickedoff">{ lswTabs = tabsJson</span>
+<span class="lineno">   52 </span><span class="spaces">    </span><span class="istickedoff">, lswRecentSessions = recentJson</span>
+<span class="lineno">   53 </span><span class="spaces">    </span><span class="istickedoff">, lswTabSessions = tabbedJson</span>
+<span class="lineno">   54 </span><span class="spaces">    </span><span class="istickedoff">, lswThinkingSessionIds = map sessionIdText (Set.toList thinkingSids)</span>
+<span class="lineno">   55 </span><span class="spaces">    </span><span class="istickedoff">, lswWorkingSessionIds = map sessionIdText (Set.toList workingSids)</span>
+<span class="lineno">   56 </span><span class="spaces">    </span><span class="istickedoff">, lswNeedsYouSessionIds = map sessionIdText (Set.toList needsYouSids)</span>
+<span class="lineno">   57 </span><span class="spaces">    </span><span class="istickedoff">, lswFailedSessionIds = map sessionIdText (Set.toList failedSids)</span>
+<span class="lineno">   58 </span><span class="spaces">    </span><span class="istickedoff">}</span></span>
+
+</pre>
+</body>
+</html>

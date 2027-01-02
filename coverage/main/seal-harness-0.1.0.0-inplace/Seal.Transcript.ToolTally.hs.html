@@ -1,0 +1,99 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Transcript.ToolTally
+<span class="lineno">    3 </span>  ( ToolTally (..)
+<span class="lineno">    4 </span>  , tallyOf
+<span class="lineno">    5 </span>  , withTally
+<span class="lineno">    6 </span>  , tallyFromMeta
+<span class="lineno">    7 </span>  , sumTallies
+<span class="lineno">    8 </span>  , countKey
+<span class="lineno">    9 </span>  ) where
+<span class="lineno">   10 </span>
+<span class="lineno">   11 </span>import Data.Aeson (ToJSON (..), Value (..), object, (.=))
+<span class="lineno">   12 </span>import Data.Aeson.Key qualified as Key
+<span class="lineno">   13 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   14 </span>import Data.Map.Strict (Map)
+<span class="lineno">   15 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   16 </span>import Data.Set (Set)
+<span class="lineno">   17 </span>import Data.Set qualified as Set
+<span class="lineno">   18 </span>import Data.Text (Text)
+<span class="lineno">   19 </span>
+<span class="lineno">   20 </span>import Seal.Core.Types (OpName (..), ToolCallId (..))
+<span class="lineno">   21 </span>import Seal.Providers.Class (ContentBlock (..))
+<span class="lineno">   22 </span>
+<span class="lineno">   23 </span>data ToolTally = ToolTally
+<span class="lineno">   24 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">ttOk</span></span></span>     :: !Int
+<span class="lineno">   25 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ttFailed</span></span></span> :: !Int
+<span class="lineno">   26 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   27 </span>
+<span class="lineno">   28 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON ToolTally</span></span></span></span></span></span></span></span> where
+<span class="lineno">   29 </span>  <span class="decl"><span class="istickedoff">toJSON t = object [&quot;ok&quot; .= ttOk t, &quot;failed&quot; .= ttFailed t]</span></span>
+<span class="lineno">   30 </span>
+<span class="lineno">   31 </span>countKey :: Key.Key
+<span class="lineno">   32 </span><span class="decl"><span class="istickedoff">countKey = Key.fromText &quot;toolCalls&quot;</span></span>
+<span class="lineno">   33 </span>
+<span class="lineno">   34 </span>personOps :: Set OpName
+<span class="lineno">   35 </span><span class="decl"><span class="istickedoff">personOps = Set.fromList [OpName &quot;ASK_HUMAN&quot;, OpName &quot;SHOW_HUMAN&quot;]</span></span>
+<span class="lineno">   36 </span>
+<span class="lineno">   37 </span>tallyOf :: Set ToolCallId -&gt; [ContentBlock] -&gt; [ContentBlock] -&gt; ToolTally
+<span class="lineno">   38 </span><span class="decl"><span class="istickedoff">tallyOf interrupted uses results =</span>
+<span class="lineno">   39 </span><span class="spaces">  </span><span class="istickedoff">foldl' count (ToolTally 0 0) (uses &gt;&gt;= pairOf)</span>
+<span class="lineno">   40 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   41 </span><span class="spaces">    </span><span class="istickedoff">resultsById = Map.fromList [ (i, isErr) | CbToolResult i _ isErr &lt;- results ]</span>
+<span class="lineno">   42 </span><span class="spaces">    </span><span class="istickedoff">pairOf (CbToolUse i name _)</span>
+<span class="lineno">   43 </span><span class="spaces">      </span><span class="istickedoff">| name `Set.member` personOps = []</span>
+<span class="lineno">   44 </span><span class="spaces">      </span><span class="istickedoff">| i `Set.member` interrupted = []</span>
+<span class="lineno">   45 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = maybe [] pure (Map.lookup i resultsById)</span>
+<span class="lineno">   46 </span><span class="spaces">    </span><span class="istickedoff">pairOf _ = <span class="nottickedoff">[]</span></span>
+<span class="lineno">   47 </span><span class="spaces">    </span><span class="istickedoff">count t isErr</span>
+<span class="lineno">   48 </span><span class="spaces">      </span><span class="istickedoff">| isErr = t { ttFailed = ttFailed t + 1 }</span>
+<span class="lineno">   49 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = t { ttOk = ttOk t + 1 }</span></span>
+<span class="lineno">   50 </span>
+<span class="lineno">   51 </span>withTally :: ToolTally -&gt; Map Text Value -&gt; Map Text Value
+<span class="lineno">   52 </span><span class="decl"><span class="istickedoff">withTally t meta</span>
+<span class="lineno">   53 </span><span class="spaces">  </span><span class="istickedoff">| ttOk t + ttFailed t == 0 = meta</span>
+<span class="lineno">   54 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Map.insert (Key.toText countKey) (toJSON t) meta</span></span>
+<span class="lineno">   55 </span>
+<span class="lineno">   56 </span>tallyFromMeta :: Map Text Value -&gt; Maybe ToolTally
+<span class="lineno">   57 </span><span class="decl"><span class="istickedoff">tallyFromMeta meta = do</span>
+<span class="lineno">   58 </span><span class="spaces">  </span><span class="istickedoff">Object o &lt;- Map.lookup (Key.toText countKey) meta</span>
+<span class="lineno">   59 </span><span class="spaces">  </span><span class="istickedoff">ok &lt;- count (KeyMap.lookup (Key.fromText &quot;ok&quot;) o)</span>
+<span class="lineno">   60 </span><span class="spaces">  </span><span class="istickedoff">failed &lt;- count (KeyMap.lookup (Key.fromText &quot;failed&quot;) o)</span>
+<span class="lineno">   61 </span><span class="spaces">  </span><span class="istickedoff">pure (ToolTally ok failed)</span>
+<span class="lineno">   62 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   63 </span><span class="spaces">    </span><span class="istickedoff">count (Just (Number n)) = toCount n</span>
+<span class="lineno">   64 </span><span class="spaces">    </span><span class="istickedoff">count _ = Nothing</span>
+<span class="lineno">   65 </span><span class="spaces">    </span><span class="istickedoff">toCount n</span>
+<span class="lineno">   66 </span><span class="spaces">      </span><span class="istickedoff">| n &lt; 0 = Nothing</span>
+<span class="lineno">   67 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">fromIntegral i == n</span> = Just i</span>
+<span class="lineno">   68 </span><span class="spaces">      </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">   69 </span><span class="spaces">      </span><span class="istickedoff">where</span>
+<span class="lineno">   70 </span><span class="spaces">        </span><span class="istickedoff">i = floor n :: Int</span></span>
+<span class="lineno">   71 </span>
+<span class="lineno">   72 </span>sumTallies :: [ToolTally] -&gt; Maybe ToolTally
+<span class="lineno">   73 </span><span class="decl"><span class="istickedoff">sumTallies [] = Nothing</span>
+<span class="lineno">   74 </span><span class="spaces"></span><span class="istickedoff">sumTallies ts = Just (foldl' add (ToolTally 0 0) ts)</span>
+<span class="lineno">   75 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   76 </span><span class="spaces">    </span><span class="istickedoff">add a b = ToolTally (ttOk a + ttOk b) (ttFailed a + ttFailed b)</span></span>
+
+</pre>
+</body>
+</html>

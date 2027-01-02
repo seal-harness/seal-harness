@@ -1,0 +1,193 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.SourceControl.AgentRegistry
+<span class="lineno">    3 </span>  ( AgentRegistryHandle
+<span class="lineno">    4 </span>  , mkAgentRegistryHandle
+<span class="lineno">    5 </span>  , arUpsert
+<span class="lineno">    6 </span>  , arRemove
+<span class="lineno">    7 </span>  , arLoad
+<span class="lineno">    8 </span>  , arIsLive
+<span class="lineno">    9 </span>  , arProbeAndSweep
+<span class="lineno">   10 </span>  , probeAgent
+<span class="lineno">   11 </span>  , AgentStatus (..)
+<span class="lineno">   12 </span>  , parseAgentEnv
+<span class="lineno">   13 </span>  ) where
+<span class="lineno">   14 </span>
+<span class="lineno">   15 </span>import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+<span class="lineno">   16 </span>import Control.Exception (try)
+<span class="lineno">   17 </span>import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.:), (.=))
+<span class="lineno">   18 </span>import Data.Aeson qualified as A
+<span class="lineno">   19 </span>import Data.Aeson.Key qualified as AK
+<span class="lineno">   20 </span>import Data.Aeson.KeyMap qualified as AKM
+<span class="lineno">   21 </span>import Data.ByteString.Lazy qualified as BL
+<span class="lineno">   22 </span>import Data.IORef
+<span class="lineno">   23 </span>import Data.Map.Strict (Map)
+<span class="lineno">   24 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   25 </span>import Data.Set (Set)
+<span class="lineno">   26 </span>import Data.Set qualified as Set
+<span class="lineno">   27 </span>import Data.Text (Text)
+<span class="lineno">   28 </span>import Data.Text qualified as T
+<span class="lineno">   29 </span>import System.Directory (doesFileExist, renameFile)
+<span class="lineno">   30 </span>import System.Exit (ExitCode (..))
+<span class="lineno">   31 </span>import System.FilePath ((&lt;/&gt;))
+<span class="lineno">   32 </span>import System.Posix.Files (setFileMode)
+<span class="lineno">   33 </span>import System.Process (CreateProcess (..), StdStream (..), proc, readCreateProcessWithExitCode)
+<span class="lineno">   34 </span>
+<span class="lineno">   35 </span>import Seal.Tools.Ssh.Agent (SshAgentEnv (..))
+<span class="lineno">   36 </span>
+<span class="lineno">   37 </span>data AgentStatus = AgentAlive | AgentDead
+<span class="lineno">   38 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   39 </span>
+<span class="lineno">   40 </span>newtype AgentRegistry = AgentRegistry (Map Text SshAgentEnv)
+<span class="lineno">   41 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   42 </span>
+<span class="lineno">   43 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON AgentRegistry</span></span></span></span></span></span></span></span> where
+<span class="lineno">   44 </span>  <span class="decl"><span class="istickedoff">toJSON (AgentRegistry m) =</span>
+<span class="lineno">   45 </span><span class="spaces">    </span><span class="istickedoff">object [ AK.fromString (T.unpack k) .= object [ &quot;auth_sock&quot; .= saeAuthSock v</span>
+<span class="lineno">   46 </span><span class="spaces">                                                  </span><span class="istickedoff">, &quot;agent_pid&quot; .= saeAgentPid v ]</span>
+<span class="lineno">   47 </span><span class="spaces">           </span><span class="istickedoff">| (k, v) &lt;- Map.toList m ]</span></span>
+<span class="lineno">   48 </span>
+<span class="lineno">   49 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON AgentRegistry</span></span></span></span> where
+<span class="lineno">   50 </span>  <span class="decl"><span class="istickedoff">parseJSON = withObject <span class="nottickedoff">&quot;AgentRegistry&quot;</span> $ \o -&gt; do</span>
+<span class="lineno">   51 </span><span class="spaces">    </span><span class="istickedoff">let keys = AKM.keys o</span>
+<span class="lineno">   52 </span><span class="spaces">    </span><span class="istickedoff">entries &lt;- traverse (\k -&gt; do</span>
+<span class="lineno">   53 </span><span class="spaces">      </span><span class="istickedoff">v &lt;- o .: k</span>
+<span class="lineno">   54 </span><span class="spaces">      </span><span class="istickedoff">pure (AK.toText k, v)) keys</span>
+<span class="lineno">   55 </span><span class="spaces">    </span><span class="istickedoff">pure (AgentRegistry (Map.fromList entries))</span></span>
+<span class="lineno">   56 </span>
+<span class="lineno">   57 </span>data AgentRegistryHandle = AgentRegistryHandle
+<span class="lineno">   58 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">arhDir</span></span></span>    :: FilePath
+<span class="lineno">   59 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arhLock</span></span></span>   :: MVar ()
+<span class="lineno">   60 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arhCache</span></span></span>  :: IORef (Maybe AgentRegistry)
+<span class="lineno">   61 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arhLive</span></span></span>   :: IORef (Set Text)
+<span class="lineno">   62 </span>  }
+<span class="lineno">   63 </span>
+<span class="lineno">   64 </span>registryFileName :: FilePath
+<span class="lineno">   65 </span><span class="decl"><span class="istickedoff">registryFileName = &quot;registry.json&quot;</span></span>
+<span class="lineno">   66 </span>
+<span class="lineno">   67 </span>mkAgentRegistryHandle :: FilePath -&gt; IO AgentRegistryHandle
+<span class="lineno">   68 </span><span class="decl"><span class="istickedoff">mkAgentRegistryHandle dir = do</span>
+<span class="lineno">   69 </span><span class="spaces">  </span><span class="istickedoff">lock  &lt;- newMVar <span class="nottickedoff">()</span></span>
+<span class="lineno">   70 </span><span class="spaces">  </span><span class="istickedoff">cache &lt;- newIORef Nothing</span>
+<span class="lineno">   71 </span><span class="spaces">  </span><span class="istickedoff">live  &lt;- newIORef Set.empty</span>
+<span class="lineno">   72 </span><span class="spaces">  </span><span class="istickedoff">pure AgentRegistryHandle</span>
+<span class="lineno">   73 </span><span class="spaces">    </span><span class="istickedoff">{ arhDir = dir</span>
+<span class="lineno">   74 </span><span class="spaces">    </span><span class="istickedoff">, arhLock = lock</span>
+<span class="lineno">   75 </span><span class="spaces">    </span><span class="istickedoff">, arhCache = cache</span>
+<span class="lineno">   76 </span><span class="spaces">    </span><span class="istickedoff">, arhLive = live</span>
+<span class="lineno">   77 </span><span class="spaces">    </span><span class="istickedoff">}</span></span>
+<span class="lineno">   78 </span>
+<span class="lineno">   79 </span>arLoad :: AgentRegistryHandle -&gt; IO (Map Text SshAgentEnv)
+<span class="lineno">   80 </span><span class="decl"><span class="istickedoff">arLoad h = do</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">mCached &lt;- readIORef (arhCache h)</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">case mCached of</span>
+<span class="lineno">   83 </span><span class="spaces">    </span><span class="istickedoff">Just (AgentRegistry m) -&gt; pure m</span>
+<span class="lineno">   84 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">   85 </span><span class="spaces">      </span><span class="istickedoff">m &lt;- loadFromDisk (arhDir h)</span>
+<span class="lineno">   86 </span><span class="spaces">      </span><span class="istickedoff">writeIORef (arhCache h) <span class="nottickedoff">(Just (AgentRegistry m))</span></span>
+<span class="lineno">   87 </span><span class="spaces">      </span><span class="istickedoff">pure m</span></span>
+<span class="lineno">   88 </span>
+<span class="lineno">   89 </span>loadFromDisk :: FilePath -&gt; IO (Map Text SshAgentEnv)
+<span class="lineno">   90 </span><span class="decl"><span class="istickedoff">loadFromDisk dir = do</span>
+<span class="lineno">   91 </span><span class="spaces">  </span><span class="istickedoff">let path = dir &lt;/&gt; registryFileName</span>
+<span class="lineno">   92 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist path</span>
+<span class="lineno">   93 </span><span class="spaces">  </span><span class="istickedoff">if not exists</span>
+<span class="lineno">   94 </span><span class="spaces">    </span><span class="istickedoff">then pure Map.empty</span>
+<span class="lineno">   95 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">   96 </span><span class="spaces">      </span><span class="istickedoff">bytes &lt;- BL.readFile path</span>
+<span class="lineno">   97 </span><span class="spaces">      </span><span class="istickedoff">case A.decode bytes of</span>
+<span class="lineno">   98 </span><span class="spaces">        </span><span class="istickedoff">Just (AgentRegistry m) -&gt; pure m</span>
+<span class="lineno">   99 </span><span class="spaces">        </span><span class="istickedoff">Nothing                -&gt; <span class="nottickedoff">pure Map.empty</span></span></span>
+<span class="lineno">  100 </span>
+<span class="lineno">  101 </span>saveToDisk :: FilePath -&gt; Map Text SshAgentEnv -&gt; IO ()
+<span class="lineno">  102 </span><span class="decl"><span class="istickedoff">saveToDisk dir m = do</span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="istickedoff">let path = dir &lt;/&gt; registryFileName</span>
+<span class="lineno">  104 </span><span class="spaces">      </span><span class="istickedoff">tmp  = path &lt;&gt; &quot;.tmp&quot;</span>
+<span class="lineno">  105 </span><span class="spaces">      </span><span class="istickedoff">encoded = A.encode (AgentRegistry m)</span>
+<span class="lineno">  106 </span><span class="spaces">  </span><span class="istickedoff">BL.writeFile tmp encoded</span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">setFileMode tmp 0o600</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">renameFile tmp path</span></span>
+<span class="lineno">  109 </span>
+<span class="lineno">  110 </span>arUpsert :: AgentRegistryHandle -&gt; Text -&gt; SshAgentEnv -&gt; IO ()
+<span class="lineno">  111 </span><span class="decl"><span class="istickedoff">arUpsert h key env = withMVar (arhLock h) $ \_ -&gt; do</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">m &lt;- loadFromDisk (arhDir h)</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">let m' = Map.insert key env m</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">saveToDisk (arhDir h) m'</span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="istickedoff">writeIORef (arhCache h) (Just (AgentRegistry m'))</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">modifyIORef' (arhLive h) (Set.insert key)</span></span>
+<span class="lineno">  117 </span>
+<span class="lineno">  118 </span>arRemove :: AgentRegistryHandle -&gt; Text -&gt; IO ()
+<span class="lineno">  119 </span><span class="decl"><span class="istickedoff">arRemove h key = withMVar (arhLock h) $ \_ -&gt; do</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="istickedoff">m &lt;- loadFromDisk (arhDir h)</span>
+<span class="lineno">  121 </span><span class="spaces">  </span><span class="istickedoff">let m' = Map.delete key m</span>
+<span class="lineno">  122 </span><span class="spaces">  </span><span class="istickedoff">saveToDisk (arhDir h) m'</span>
+<span class="lineno">  123 </span><span class="spaces">  </span><span class="istickedoff">writeIORef (arhCache h) (Just (AgentRegistry m'))</span>
+<span class="lineno">  124 </span><span class="spaces">  </span><span class="istickedoff">modifyIORef' (arhLive h) (Set.delete key)</span></span>
+<span class="lineno">  125 </span>
+<span class="lineno">  126 </span>arIsLive :: AgentRegistryHandle -&gt; Text -&gt; IO Bool
+<span class="lineno">  127 </span><span class="decl"><span class="istickedoff">arIsLive h key = Set.member key &lt;$&gt; readIORef (arhLive h)</span></span>
+<span class="lineno">  128 </span>
+<span class="lineno">  129 </span>probeAgent :: SshAgentEnv -&gt; IO AgentStatus
+<span class="lineno">  130 </span><span class="decl"><span class="istickedoff">probeAgent env = do</span>
+<span class="lineno">  131 </span><span class="spaces">  </span><span class="istickedoff">let cp = (proc &quot;ssh-add&quot; [&quot;-l&quot;])</span>
+<span class="lineno">  132 </span><span class="spaces">        </span><span class="istickedoff">{ close_fds = True</span>
+<span class="lineno">  133 </span><span class="spaces">        </span><span class="istickedoff">, env = Just [(&quot;SSH_AUTH_SOCK&quot;, saeAuthSock env)]</span>
+<span class="lineno">  134 </span><span class="spaces">        </span><span class="istickedoff">, std_out = <span class="nottickedoff">CreatePipe</span></span>
+<span class="lineno">  135 </span><span class="spaces">        </span><span class="istickedoff">, std_err = <span class="nottickedoff">CreatePipe</span></span>
+<span class="lineno">  136 </span><span class="spaces">        </span><span class="istickedoff">}</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">eRes &lt;- try @IOError (readCreateProcessWithExitCode cp &quot;&quot;)</span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">case eRes of</span>
+<span class="lineno">  139 </span><span class="spaces">    </span><span class="istickedoff">Left _ioErr -&gt; <span class="nottickedoff">pure AgentDead</span></span>
+<span class="lineno">  140 </span><span class="spaces">    </span><span class="istickedoff">Right (ec, _out, _err) -&gt; case ec of</span>
+<span class="lineno">  141 </span><span class="spaces">      </span><span class="istickedoff">ExitSuccess     -&gt; <span class="nottickedoff">pure AgentAlive</span></span>
+<span class="lineno">  142 </span><span class="spaces">      </span><span class="istickedoff">ExitFailure 1   -&gt; pure AgentAlive</span>
+<span class="lineno">  143 </span><span class="spaces">      </span><span class="istickedoff">ExitFailure _n  -&gt; pure AgentDead</span></span>
+<span class="lineno">  144 </span>
+<span class="lineno">  145 </span>arProbeAndSweep :: AgentRegistryHandle -&gt; IO ()
+<span class="lineno">  146 </span><span class="decl"><span class="istickedoff">arProbeAndSweep h = withMVar (arhLock h) $ \_ -&gt; do</span>
+<span class="lineno">  147 </span><span class="spaces">  </span><span class="istickedoff">m &lt;- loadFromDisk (arhDir h)</span>
+<span class="lineno">  148 </span><span class="spaces">  </span><span class="istickedoff">aliveEntries &lt;- traverse (\(k, env) -&gt; do</span>
+<span class="lineno">  149 </span><span class="spaces">    </span><span class="istickedoff">status &lt;- probeAgent env</span>
+<span class="lineno">  150 </span><span class="spaces">    </span><span class="istickedoff">pure (k, env, status)) (Map.toList m)</span>
+<span class="lineno">  151 </span><span class="spaces">  </span><span class="istickedoff">let m' = Map.fromList [ (k, env) | (k, env, AgentAlive) &lt;- aliveEntries ]</span>
+<span class="lineno">  152 </span><span class="spaces">  </span><span class="istickedoff">if <span class="tickonlytrue">Map.size m /= Map.size m'</span></span>
+<span class="lineno">  153 </span><span class="spaces">    </span><span class="istickedoff">then do</span>
+<span class="lineno">  154 </span><span class="spaces">      </span><span class="istickedoff">saveToDisk (arhDir h) m'</span>
+<span class="lineno">  155 </span><span class="spaces">      </span><span class="istickedoff">writeIORef (arhCache h) (Just (AgentRegistry m'))</span>
+<span class="lineno">  156 </span><span class="spaces">    </span><span class="istickedoff">else <span class="nottickedoff">writeIORef (arhCache h) (Just (AgentRegistry m))</span></span></span>
+<span class="lineno">  157 </span>
+<span class="lineno">  158 </span>parseAgentEnv :: String -&gt; Maybe SshAgentEnv
+<span class="lineno">  159 </span><span class="decl"><span class="istickedoff">parseAgentEnv out = do</span>
+<span class="lineno">  160 </span><span class="spaces">  </span><span class="istickedoff">sock &lt;- findAssign &quot;SSH_AUTH_SOCK&quot;</span>
+<span class="lineno">  161 </span><span class="spaces">  </span><span class="istickedoff">pid  &lt;- findAssign &quot;SSH_AGENT_PID&quot;</span>
+<span class="lineno">  162 </span><span class="spaces">  </span><span class="istickedoff">Just SshAgentEnv { saeAuthSock = sock, saeAgentPid = pid }</span>
+<span class="lineno">  163 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  164 </span><span class="spaces">    </span><span class="istickedoff">ls = lines out</span>
+<span class="lineno">  165 </span><span class="spaces">    </span><span class="istickedoff">findAssign name =</span>
+<span class="lineno">  166 </span><span class="spaces">      </span><span class="istickedoff">let prefix = name &lt;&gt; &quot;=&quot;</span>
+<span class="lineno">  167 </span><span class="spaces">      </span><span class="istickedoff">in case filter (prefix `isPrefixOf'`) ls of</span>
+<span class="lineno">  168 </span><span class="spaces">           </span><span class="istickedoff">(l : _) -&gt; Just (takeWhile (/= ';') (drop (length prefix) l))</span>
+<span class="lineno">  169 </span><span class="spaces">           </span><span class="istickedoff">[]      -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  170 </span><span class="spaces">    </span><span class="istickedoff">isPrefixOf' p s = take (length p) s == p</span></span>
+
+</pre>
+</body>
+</html>

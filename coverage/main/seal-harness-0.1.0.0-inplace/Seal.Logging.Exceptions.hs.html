@@ -1,0 +1,125 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Logging.Exceptions
+<span class="lineno">    3 </span>  ( withExceptionLogging
+<span class="lineno">    4 </span>  , withExceptionLoggingRef
+<span class="lineno">    5 </span>  , forkIOLogged
+<span class="lineno">    6 </span>  , mkCorrelationId
+<span class="lineno">    7 </span>  , catchSyncIO
+<span class="lineno">    8 </span>  , trySyncIO
+<span class="lineno">    9 </span>  ) where
+<span class="lineno">   10 </span>
+<span class="lineno">   11 </span>import Control.Concurrent (ThreadId, forkIO)
+<span class="lineno">   12 </span>import Control.Exception
+<span class="lineno">   13 </span>  ( catch, throwIO, fromException, SomeException, SomeAsyncException
+<span class="lineno">   14 </span>  , AsyncException (..) )
+<span class="lineno">   15 </span>import Data.Text (Text)
+<span class="lineno">   16 </span>import Data.Text qualified as T
+<span class="lineno">   17 </span>import System.Random (randomIO)
+<span class="lineno">   18 </span>
+<span class="lineno">   19 </span>import Seal.Logging.Logger (SealLogger, logIO, escapeNewlines)
+<span class="lineno">   20 </span>import Seal.Session.Log (logTurnError)
+<span class="lineno">   21 </span>import Seal.Handles.Transcript (TranscriptError (..))
+<span class="lineno">   22 </span>
+<span class="lineno">   23 </span>import Katip (Severity (..), ls)
+<span class="lineno">   24 </span>
+<span class="lineno">   25 </span>withExceptionLogging
+<span class="lineno">   26 </span>  :: SealLogger
+<span class="lineno">   27 </span>  -&gt; Maybe FilePath
+<span class="lineno">   28 </span>  -&gt; Text
+<span class="lineno">   29 </span>  -&gt; IO a
+<span class="lineno">   30 </span>  -&gt; IO (Either Text a)
+<span class="lineno">   31 </span><span class="decl"><span class="istickedoff">withExceptionLogging logger mLogPath whereLabel action =</span>
+<span class="lineno">   32 </span><span class="spaces">  </span><span class="istickedoff">(Right &lt;$&gt; action) `catch` \e -&gt; do</span>
+<span class="lineno">   33 </span><span class="spaces">    </span><span class="istickedoff">case (fromException e :: Maybe AsyncException) of</span>
+<span class="lineno">   34 </span><span class="spaces">      </span><span class="istickedoff">Just asyncEx -&gt; do</span>
+<span class="lineno">   35 </span><span class="spaces">        </span><span class="istickedoff">logIO logger InfoS <span class="nottickedoff">(escapeNewlines (ls $</span></span>
+<span class="lineno">   36 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&quot;shutdown signal in &quot; &lt;&gt; whereLabel &lt;&gt; &quot;: &quot; &lt;&gt; showLs asyncEx))</span></span>
+<span class="lineno">   37 </span><span class="spaces">        </span><span class="istickedoff">logTurnError mLogPath (&quot;shutdown signal in &quot; &lt;&gt; whereLabel &lt;&gt; &quot;: &quot; &lt;&gt; showLs asyncEx)</span>
+<span class="lineno">   38 </span><span class="spaces">        </span><span class="istickedoff">throwIO e</span>
+<span class="lineno">   39 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">   40 </span><span class="spaces">        </span><span class="istickedoff">correlationId &lt;- mkCorrelationId</span>
+<span class="lineno">   41 </span><span class="spaces">        </span><span class="istickedoff">let (userMsg, fullDetail) = sanitizeException whereLabel e correlationId</span>
+<span class="lineno">   42 </span><span class="spaces">        </span><span class="istickedoff">logIO logger ErrorS (escapeNewlines (ls fullDetail))</span>
+<span class="lineno">   43 </span><span class="spaces">        </span><span class="istickedoff">logTurnError mLogPath fullDetail</span>
+<span class="lineno">   44 </span><span class="spaces">        </span><span class="istickedoff">pure (Left userMsg)</span></span>
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>withExceptionLoggingRef
+<span class="lineno">   47 </span>  :: SealLogger
+<span class="lineno">   48 </span>  -&gt; Maybe FilePath
+<span class="lineno">   49 </span>  -&gt; Text
+<span class="lineno">   50 </span>  -&gt; IO a
+<span class="lineno">   51 </span>  -&gt; IO (Either (SomeException, Text) a)
+<span class="lineno">   52 </span><span class="decl"><span class="istickedoff">withExceptionLoggingRef logger mLogPath whereLabel action =</span>
+<span class="lineno">   53 </span><span class="spaces">  </span><span class="istickedoff">(Right &lt;$&gt; action) `catch` \e -&gt; do</span>
+<span class="lineno">   54 </span><span class="spaces">    </span><span class="istickedoff">case (fromException e :: Maybe AsyncException) of</span>
+<span class="lineno">   55 </span><span class="spaces">      </span><span class="istickedoff">Just asyncEx -&gt; <span class="nottickedoff">do</span></span>
+<span class="lineno">   56 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">logIO logger InfoS (escapeNewlines (ls $</span></span>
+<span class="lineno">   57 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&quot;shutdown signal in &quot; &lt;&gt; whereLabel &lt;&gt; &quot;: &quot; &lt;&gt; showLs asyncEx))</span></span>
+<span class="lineno">   58 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">logTurnError mLogPath (&quot;shutdown signal in &quot; &lt;&gt; whereLabel &lt;&gt; &quot;: &quot; &lt;&gt; showLs asyncEx)</span></span>
+<span class="lineno">   59 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">throwIO e</span></span>
+<span class="lineno">   60 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">   61 </span><span class="spaces">        </span><span class="istickedoff">correlationId &lt;- mkCorrelationId</span>
+<span class="lineno">   62 </span><span class="spaces">        </span><span class="istickedoff">let (_userMsg, fullDetail) = sanitizeException whereLabel e correlationId</span>
+<span class="lineno">   63 </span><span class="spaces">        </span><span class="istickedoff">logIO logger ErrorS <span class="nottickedoff">(escapeNewlines (ls fullDetail))</span></span>
+<span class="lineno">   64 </span><span class="spaces">        </span><span class="istickedoff">logTurnError mLogPath fullDetail</span>
+<span class="lineno">   65 </span><span class="spaces">        </span><span class="istickedoff">pure (Left (e, correlationId))</span></span>
+<span class="lineno">   66 </span>
+<span class="lineno">   67 </span>catchSyncIO :: IO a -&gt; a -&gt; IO a
+<span class="lineno">   68 </span><span class="decl"><span class="istickedoff">catchSyncIO act fallback =</span>
+<span class="lineno">   69 </span><span class="spaces">  </span><span class="istickedoff">act `catch` \e -&gt; case fromException e :: Maybe SomeAsyncException of</span>
+<span class="lineno">   70 </span><span class="spaces">    </span><span class="istickedoff">Just _  -&gt; <span class="nottickedoff">throwIO e</span></span>
+<span class="lineno">   71 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure fallback</span></span>
+<span class="lineno">   72 </span>
+<span class="lineno">   73 </span>trySyncIO :: IO a -&gt; IO (Either SomeException a)
+<span class="lineno">   74 </span><span class="decl"><span class="nottickedoff">trySyncIO act =</span>
+<span class="lineno">   75 </span><span class="spaces">  </span><span class="nottickedoff">(Right &lt;$&gt; act) `catch` \e -&gt; case fromException e :: Maybe SomeAsyncException of</span>
+<span class="lineno">   76 </span><span class="spaces">    </span><span class="nottickedoff">Just _  -&gt; throwIO e</span>
+<span class="lineno">   77 </span><span class="spaces">    </span><span class="nottickedoff">Nothing -&gt; pure (Left e)</span></span>
+<span class="lineno">   78 </span>
+<span class="lineno">   79 </span>mkCorrelationId :: IO Text
+<span class="lineno">   80 </span><span class="decl"><span class="istickedoff">mkCorrelationId = do</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">n &lt;- abs &lt;$&gt; randomIO :: IO Int</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">pure (T.justifyRight 8 <span class="nottickedoff">'0'</span> (T.pack (show n)))</span></span>
+<span class="lineno">   83 </span>
+<span class="lineno">   84 </span>forkIOLogged :: SealLogger -&gt; Text -&gt; IO () -&gt; IO ThreadId
+<span class="lineno">   85 </span><span class="decl"><span class="istickedoff">forkIOLogged logger label action = forkIO $</span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">action `catch` \e -&gt; case fromException e :: Maybe AsyncException of</span>
+<span class="lineno">   87 </span><span class="spaces">    </span><span class="istickedoff">Just _  -&gt; throwIO e</span>
+<span class="lineno">   88 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; logIO logger ErrorS</span>
+<span class="lineno">   89 </span><span class="spaces">      </span><span class="istickedoff">(escapeNewlines (ls (label &lt;&gt; &quot; thread crashed: &quot; &lt;&gt; showLs e)))</span></span>
+<span class="lineno">   90 </span>
+<span class="lineno">   91 </span>sanitizeException :: Text -&gt; SomeException -&gt; Text -&gt; (Text, Text)
+<span class="lineno">   92 </span><span class="decl"><span class="istickedoff">sanitizeException whereLabel e correlationId =</span>
+<span class="lineno">   93 </span><span class="spaces">  </span><span class="istickedoff">case (fromException e :: Maybe TranscriptError) of</span>
+<span class="lineno">   94 </span><span class="spaces">    </span><span class="istickedoff">Just (TranscriptError te _) -&gt;</span>
+<span class="lineno">   95 </span><span class="spaces">      </span><span class="istickedoff">(&quot;transcript error: &quot; &lt;&gt; te, <span class="nottickedoff">&quot;transcript error: &quot; &lt;&gt; te &lt;&gt; &quot; (&quot; &lt;&gt; whereLabel &lt;&gt; &quot;)&quot;</span>)</span>
+<span class="lineno">   96 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt;</span>
+<span class="lineno">   97 </span><span class="spaces">      </span><span class="istickedoff">( &quot;internal error (&quot; &lt;&gt; whereLabel &lt;&gt; &quot;) [ref: &quot; &lt;&gt; correlationId &lt;&gt; &quot;]&quot;</span>
+<span class="lineno">   98 </span><span class="spaces">      </span><span class="istickedoff">, whereLabel &lt;&gt; &quot; failed: &quot; &lt;&gt; T.pack (show e) &lt;&gt; &quot; [ref: &quot; &lt;&gt; correlationId &lt;&gt; &quot;]&quot;</span>
+<span class="lineno">   99 </span><span class="spaces">      </span><span class="istickedoff">)</span></span>
+<span class="lineno">  100 </span>
+<span class="lineno">  101 </span>showLs :: Show a =&gt; a -&gt; Text
+<span class="lineno">  102 </span><span class="decl"><span class="istickedoff">showLs = T.pack . show</span></span>
+
+</pre>
+</body>
+</html>

@@ -1,0 +1,183 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Channels.Config
+<span class="lineno">    3 </span>  (
+<span class="lineno">    4 </span>    ChannelId (..)
+<span class="lineno">    5 </span>  , mkChannelId
+<span class="lineno">    6 </span>  , channelIdText
+<span class="lineno">    7 </span>  , isValidChannelId
+<span class="lineno">    8 </span>  , ChannelConfig (..)
+<span class="lineno">    9 </span>  , ResolvedChannel (..)
+<span class="lineno">   10 </span>  , channelConfigCodec
+<span class="lineno">   11 </span>  , keyChannelIdBiMap
+<span class="lineno">   12 </span>  , restrictChannelKind
+<span class="lineno">   13 </span>  , telegramVaultKeyFor
+<span class="lineno">   14 </span>  , resolveChannelConfig
+<span class="lineno">   15 </span>  , fromSignalConfig
+<span class="lineno">   16 </span>  , fromTelegramConfig
+<span class="lineno">   17 </span>  ) where
+<span class="lineno">   18 </span>import Data.Bifunctor (first)
+<span class="lineno">   19 </span>
+<span class="lineno">   20 </span>import Data.Set (Set)
+<span class="lineno">   21 </span>import Data.Set qualified as Set
+<span class="lineno">   22 </span>import Data.Text (Text)
+<span class="lineno">   23 </span>import Data.Text qualified as T
+<span class="lineno">   24 </span>import Toml ((.=))
+<span class="lineno">   25 </span>import Toml qualified
+<span class="lineno">   26 </span>import Toml.Codec.BiMap (BiMap (..), TomlBiMap, TomlBiMapError (..))
+<span class="lineno">   27 </span>import Toml.Parser (parseKey, unTomlParseError)
+<span class="lineno">   28 </span>import Toml.Type.Key (Key)
+<span class="lineno">   29 </span>import Toml.Type.Printer (prettyKey)
+<span class="lineno">   30 </span>
+<span class="lineno">   31 </span>import Seal.Core.AllowList (AllowList (..), allowListCodec)
+<span class="lineno">   32 </span>import Seal.Core.ChannelKind (ChannelKind (..), channelKindFromText, channelKindToText)
+<span class="lineno">   33 </span>import Seal.Core.MessageSource (UserId)
+<span class="lineno">   34 </span>import Seal.Signal.Config
+<span class="lineno">   35 </span>  ( SignalAccount
+<span class="lineno">   36 </span>  , SignalConfig (..)
+<span class="lineno">   37 </span>  , defaultSignalConfig
+<span class="lineno">   38 </span>  , resolveSignalConfig
+<span class="lineno">   39 </span>  )
+<span class="lineno">   40 </span>import Seal.Telegram.Config
+<span class="lineno">   41 </span>  ( TelegramConfig (..)
+<span class="lineno">   42 </span>  , TelegramToken
+<span class="lineno">   43 </span>  , defaultTelegramConfig
+<span class="lineno">   44 </span>  , resolveTelegramConfig
+<span class="lineno">   45 </span>  )
+<span class="lineno">   46 </span>
+<span class="lineno">   47 </span>newtype ChannelId = ChannelId Text
+<span class="lineno">   48 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Ord</span></span></span></span></span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   49 </span>
+<span class="lineno">   50 </span>isValidChannelId :: Text -&gt; Bool
+<span class="lineno">   51 </span><span class="decl"><span class="istickedoff">isValidChannelId t =</span>
+<span class="lineno">   52 </span><span class="spaces">  </span><span class="istickedoff">not (T.null t)</span>
+<span class="lineno">   53 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; T.head t /= '-'</span>
+<span class="lineno">   54 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; T.all validIdChar t</span>
+<span class="lineno">   55 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   56 </span><span class="spaces">    </span><span class="istickedoff">validIdChar :: Char -&gt; Bool</span>
+<span class="lineno">   57 </span><span class="spaces">    </span><span class="istickedoff">validIdChar c = c `Set.member` idChars</span>
+<span class="lineno">   58 </span><span class="spaces">    </span><span class="istickedoff">idChars :: Set Char</span>
+<span class="lineno">   59 </span><span class="spaces">    </span><span class="istickedoff">idChars = Set.fromList</span>
+<span class="lineno">   60 </span><span class="spaces">      </span><span class="istickedoff">$ ['A'..'Z'] &lt;&gt; ['a'..'z'] &lt;&gt; ['0'..'9'] &lt;&gt; &quot;_-&quot;</span></span>
+<span class="lineno">   61 </span>
+<span class="lineno">   62 </span>mkChannelId :: Text -&gt; Either Text ChannelId
+<span class="lineno">   63 </span><span class="decl"><span class="istickedoff">mkChannelId t</span>
+<span class="lineno">   64 </span><span class="spaces">  </span><span class="istickedoff">| isValidChannelId t = Right (ChannelId t)</span>
+<span class="lineno">   65 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>          = Left <span class="nottickedoff">(&quot;invalid channel id: &quot; &lt;&gt; T.pack (show t))</span></span></span>
+<span class="lineno">   66 </span>
+<span class="lineno">   67 </span>channelIdText :: ChannelId -&gt; Text
+<span class="lineno">   68 </span><span class="decl"><span class="istickedoff">channelIdText (ChannelId t) = t</span></span>
+<span class="lineno">   69 </span>
+<span class="lineno">   70 </span>data ChannelConfig = ChannelConfig
+<span class="lineno">   71 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">ccKind</span></span></span>           :: ChannelKind
+<span class="lineno">   72 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ccLabel</span></span></span>          :: Maybe Text
+<span class="lineno">   73 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ccAccount</span></span></span>        :: Maybe Text
+<span class="lineno">   74 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ccToken</span></span></span>          :: Maybe Text
+<span class="lineno">   75 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ccTextChunkLimit</span></span></span> :: Maybe Int
+<span class="lineno">   76 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ccAllowFrom</span></span></span>      :: AllowList Text
+<span class="lineno">   77 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   78 </span>
+<span class="lineno">   79 </span>data ResolvedChannel
+<span class="lineno">   80 </span>  = ResolvedSignal SignalAccount Int (AllowList UserId)
+<span class="lineno">   81 </span>  | ResolvedTelegram TelegramToken Int (AllowList UserId)
+<span class="lineno">   82 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   83 </span>
+<span class="lineno">   84 </span>restrictChannelKind :: Text -&gt; Either Text ChannelKind
+<span class="lineno">   85 </span><span class="decl"><span class="istickedoff">restrictChannelKind t = case channelKindFromText t of</span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">Just Signal   -&gt; Right Signal</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">Just Telegram -&gt; Right Telegram</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">Just _        -&gt; Left <span class="nottickedoff">(&quot;invalid channel kind: &quot; &lt;&gt; t &lt;&gt; &quot; (only signal/telegram allowed)&quot;)</span></span>
+<span class="lineno">   89 </span><span class="spaces">  </span><span class="istickedoff">Nothing       -&gt; Left <span class="nottickedoff">(&quot;unknown channel kind: &quot; &lt;&gt; t)</span></span></span>
+<span class="lineno">   90 </span>
+<span class="lineno">   91 </span>channelConfigCodec :: Toml.TomlCodec ChannelConfig
+<span class="lineno">   92 </span><span class="decl"><span class="istickedoff">channelConfigCodec = ChannelConfig</span>
+<span class="lineno">   93 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.textBy channelKindToText restrictChannelKind &quot;kind&quot;  .= ccKind</span>
+<span class="lineno">   94 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;label&quot;)                      .= ccLabel</span>
+<span class="lineno">   95 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;account&quot;)                    .= ccAccount</span>
+<span class="lineno">   96 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;token&quot;)                      .= ccToken</span>
+<span class="lineno">   97 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int &quot;text_chunk_limit&quot;)            .= ccTextChunkLimit</span>
+<span class="lineno">   98 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; allowListCodec                                            .= ccAllowFrom</span></span>
+<span class="lineno">   99 </span>
+<span class="lineno">  100 </span>keyChannelIdBiMap :: TomlBiMap Key ChannelId
+<span class="lineno">  101 </span><span class="decl"><span class="istickedoff">keyChannelIdBiMap = BiMap</span>
+<span class="lineno">  102 </span><span class="spaces">  </span><span class="istickedoff">{ forward  = first <span class="nottickedoff">(ArbitraryError . (&quot;invalid channel id key: &quot; &lt;&gt;) . T.pack . show)</span></span>
+<span class="lineno">  103 </span><span class="spaces">                </span><span class="istickedoff">. mkChannelId . prettyKey</span>
+<span class="lineno">  104 </span><span class="spaces">  </span><span class="istickedoff">, backward = first <span class="nottickedoff">(ArbitraryError . unTomlParseError)</span> . parseKey . channelIdText</span>
+<span class="lineno">  105 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  106 </span>
+<span class="lineno">  107 </span>telegramVaultKeyFor :: ChannelId -&gt; Text
+<span class="lineno">  108 </span><span class="decl"><span class="istickedoff">telegramVaultKeyFor cid =</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">if channelIdText cid == &quot;telegram&quot;</span>
+<span class="lineno">  110 </span><span class="spaces">    </span><span class="istickedoff">then &quot;TELEGRAM_BOT_TOKEN&quot;</span>
+<span class="lineno">  111 </span><span class="spaces">    </span><span class="istickedoff">else &quot;TELEGRAM_BOT_TOKEN_&quot; &lt;&gt; channelIdText cid</span></span>
+<span class="lineno">  112 </span>
+<span class="lineno">  113 </span>resolveChannelConfig
+<span class="lineno">  114 </span>  :: ChannelId
+<span class="lineno">  115 </span>  -&gt; ChannelConfig
+<span class="lineno">  116 </span>  -&gt; Maybe Text
+<span class="lineno">  117 </span>  -&gt; Either Text ResolvedChannel
+<span class="lineno">  118 </span><span class="decl"><span class="istickedoff">resolveChannelConfig _ cc mVaultToken =</span>
+<span class="lineno">  119 </span><span class="spaces">  </span><span class="istickedoff">case ccKind cc of</span>
+<span class="lineno">  120 </span><span class="spaces">    </span><span class="istickedoff">Signal -&gt; do</span>
+<span class="lineno">  121 </span><span class="spaces">      </span><span class="istickedoff">(acct, limit, allow) &lt;- resolveSignalConfig (Just (signalConfigFromChannel cc)) Nothing</span>
+<span class="lineno">  122 </span><span class="spaces">      </span><span class="istickedoff">Right (ResolvedSignal acct <span class="nottickedoff">limit</span> <span class="nottickedoff">allow</span>)</span>
+<span class="lineno">  123 </span><span class="spaces">    </span><span class="istickedoff">Telegram -&gt; do</span>
+<span class="lineno">  124 </span><span class="spaces">      </span><span class="istickedoff">(token, limit, allow) &lt;- resolveTelegramConfig (Just (telegramConfigFromChannel cc)) mVaultToken</span>
+<span class="lineno">  125 </span><span class="spaces">      </span><span class="istickedoff">Right (ResolvedTelegram token <span class="nottickedoff">limit</span> <span class="nottickedoff">allow</span>)</span>
+<span class="lineno">  126 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; Left <span class="nottickedoff">&quot;unsupported channel kind (only signal/telegram allowed)&quot;</span></span></span>
+<span class="lineno">  127 </span>
+<span class="lineno">  128 </span>signalConfigFromChannel :: ChannelConfig -&gt; SignalConfig
+<span class="lineno">  129 </span><span class="decl"><span class="istickedoff">signalConfigFromChannel cc = defaultSignalConfig</span>
+<span class="lineno">  130 </span><span class="spaces">  </span><span class="istickedoff">{ scAccount        = ccAccount cc</span>
+<span class="lineno">  131 </span><span class="spaces">  </span><span class="istickedoff">, scTextChunkLimit = <span class="nottickedoff">ccTextChunkLimit cc</span></span>
+<span class="lineno">  132 </span><span class="spaces">  </span><span class="istickedoff">, scAllowFrom      = ccAllowFrom cc</span>
+<span class="lineno">  133 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  134 </span>
+<span class="lineno">  135 </span>telegramConfigFromChannel :: ChannelConfig -&gt; TelegramConfig
+<span class="lineno">  136 </span><span class="decl"><span class="istickedoff">telegramConfigFromChannel cc = defaultTelegramConfig</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">{ tcToken         = ccToken cc</span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">, tcTextChunkLimit = <span class="nottickedoff">ccTextChunkLimit cc</span></span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">, tcAllowFrom     = ccAllowFrom cc</span>
+<span class="lineno">  140 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  141 </span>
+<span class="lineno">  142 </span>fromSignalConfig :: SignalConfig -&gt; ChannelConfig
+<span class="lineno">  143 </span><span class="decl"><span class="istickedoff">fromSignalConfig sc = ChannelConfig</span>
+<span class="lineno">  144 </span><span class="spaces">  </span><span class="istickedoff">{ ccKind           = Signal</span>
+<span class="lineno">  145 </span><span class="spaces">  </span><span class="istickedoff">, ccLabel          = Nothing</span>
+<span class="lineno">  146 </span><span class="spaces">  </span><span class="istickedoff">, ccAccount        = scAccount sc</span>
+<span class="lineno">  147 </span><span class="spaces">  </span><span class="istickedoff">, ccToken          = Nothing</span>
+<span class="lineno">  148 </span><span class="spaces">  </span><span class="istickedoff">, ccTextChunkLimit = scTextChunkLimit sc</span>
+<span class="lineno">  149 </span><span class="spaces">  </span><span class="istickedoff">, ccAllowFrom      = scAllowFrom sc</span>
+<span class="lineno">  150 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  151 </span>
+<span class="lineno">  152 </span>fromTelegramConfig :: TelegramConfig -&gt; ChannelConfig
+<span class="lineno">  153 </span><span class="decl"><span class="istickedoff">fromTelegramConfig tc = ChannelConfig</span>
+<span class="lineno">  154 </span><span class="spaces">  </span><span class="istickedoff">{ ccKind           = Telegram</span>
+<span class="lineno">  155 </span><span class="spaces">  </span><span class="istickedoff">, ccLabel          = Nothing</span>
+<span class="lineno">  156 </span><span class="spaces">  </span><span class="istickedoff">, ccAccount        = Nothing</span>
+<span class="lineno">  157 </span><span class="spaces">  </span><span class="istickedoff">, ccToken          = tcToken tc</span>
+<span class="lineno">  158 </span><span class="spaces">  </span><span class="istickedoff">, ccTextChunkLimit = tcTextChunkLimit tc</span>
+<span class="lineno">  159 </span><span class="spaces">  </span><span class="istickedoff">, ccAllowFrom      = tcAllowFrom tc</span>
+<span class="lineno">  160 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+
+</pre>
+</body>
+</html>

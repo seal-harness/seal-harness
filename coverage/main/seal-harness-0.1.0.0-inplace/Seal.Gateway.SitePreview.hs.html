@@ -1,0 +1,170 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Gateway.SitePreview
+<span class="lineno">    3 </span>  ( SitePathErr (..)
+<span class="lineno">    4 </span>  , siteRelPath
+<span class="lineno">    5 </span>  , siteMediaTypeFor
+<span class="lineno">    6 </span>  , sitePreviewOriginMediaTypeFor
+<span class="lineno">    7 </span>  , sitePreviewCsp
+<span class="lineno">    8 </span>  , sitePreviewOriginCsp
+<span class="lineno">    9 </span>  , siteMessageCsp
+<span class="lineno">   10 </span>  , escapeHtml
+<span class="lineno">   11 </span>  , siteMessagePage
+<span class="lineno">   12 </span>  ) where
+<span class="lineno">   13 </span>
+<span class="lineno">   14 </span>import Control.Applicative ((&lt;|&gt;))
+<span class="lineno">   15 </span>import Data.Char (isControl)
+<span class="lineno">   16 </span>import Data.Text (Text)
+<span class="lineno">   17 </span>import Data.Text qualified as T
+<span class="lineno">   18 </span>import System.FilePath (takeExtension, takeFileName)
+<span class="lineno">   19 </span>
+<span class="lineno">   20 </span>import Seal.Security.Path (blockedNames)
+<span class="lineno">   21 </span>
+<span class="lineno">   22 </span>newtype SitePathErr
+<span class="lineno">   23 </span>  = SitePathRefused Text
+<span class="lineno">   24 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   25 </span>
+<span class="lineno">   26 </span>siteRelPath :: [Text] -&gt; Either SitePathErr [Text]
+<span class="lineno">   27 </span><span class="decl"><span class="istickedoff">siteRelPath = fmap concat . traverse seg</span>
+<span class="lineno">   28 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   29 </span><span class="spaces">    </span><span class="istickedoff">seg s</span>
+<span class="lineno">   30 </span><span class="spaces">      </span><span class="istickedoff">| s == &quot;.&quot; || T.null s = Right []</span>
+<span class="lineno">   31 </span><span class="spaces">      </span><span class="istickedoff">| T.any isControl s || T.any (\c -&gt; c == '/' || c == '\\') s =</span>
+<span class="lineno">   32 </span><span class="spaces">          </span><span class="istickedoff">Left <span class="nottickedoff">(SitePathRefused s)</span></span>
+<span class="lineno">   33 </span><span class="spaces">      </span><span class="istickedoff">| s == &quot;..&quot; = Left (SitePathRefused s)</span>
+<span class="lineno">   34 </span><span class="spaces">      </span><span class="istickedoff">| T.unpack s `elem` blockedNames = Left <span class="nottickedoff">(SitePathRefused s)</span></span>
+<span class="lineno">   35 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Right [s]</span></span>
+<span class="lineno">   36 </span>
+<span class="lineno">   37 </span>siteMediaTypeFor :: FilePath -&gt; Maybe Text
+<span class="lineno">   38 </span><span class="decl"><span class="istickedoff">siteMediaTypeFor path</span>
+<span class="lineno">   39 </span><span class="spaces">  </span><span class="istickedoff">| T.null stem = Nothing</span>
+<span class="lineno">   40 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = lookup (T.toLower ext) siteMediaTypes</span>
+<span class="lineno">   41 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   42 </span><span class="spaces">    </span><span class="istickedoff">name = T.pack (takeFileName path)</span>
+<span class="lineno">   43 </span><span class="spaces">    </span><span class="istickedoff">ext  = T.pack (takeExtension path)</span>
+<span class="lineno">   44 </span><span class="spaces">    </span><span class="istickedoff">stem = T.take (T.length name - T.length ext) name</span></span>
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>sitePreviewOriginMediaTypeFor :: FilePath -&gt; Maybe Text
+<span class="lineno">   47 </span><span class="decl"><span class="istickedoff">sitePreviewOriginMediaTypeFor path = siteMediaTypeFor path &lt;|&gt; originExtra</span>
+<span class="lineno">   48 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   49 </span><span class="spaces">    </span><span class="istickedoff">name = T.pack (takeFileName path)</span>
+<span class="lineno">   50 </span><span class="spaces">    </span><span class="istickedoff">ext  = T.pack (takeExtension path)</span>
+<span class="lineno">   51 </span><span class="spaces">    </span><span class="istickedoff">stem = T.take (T.length name - T.length ext) name</span>
+<span class="lineno">   52 </span><span class="spaces">    </span><span class="istickedoff">originExtra</span>
+<span class="lineno">   53 </span><span class="spaces">      </span><span class="istickedoff">| T.null stem = Nothing</span>
+<span class="lineno">   54 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>   = lookup (T.toLower ext) originMediaTypes</span></span>
+<span class="lineno">   55 </span>
+<span class="lineno">   56 </span>-- | The types only the preview origin serves. JavaScript, web fonts, and
+<span class="lineno">   57 </span>-- JSON — each one a type the scriptless table must NOT carry.
+<span class="lineno">   58 </span>originMediaTypes :: [(Text, Text)]
+<span class="lineno">   59 </span><span class="decl"><span class="istickedoff">originMediaTypes =</span>
+<span class="lineno">   60 </span><span class="spaces">  </span><span class="istickedoff">[ (&quot;.js&quot;,   &quot;text/javascript&quot;)</span>
+<span class="lineno">   61 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.mjs&quot;,  &quot;text/javascript&quot;)</span>
+<span class="lineno">   62 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.cjs&quot;,  &quot;text/javascript&quot;)</span>
+<span class="lineno">   63 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.json&quot;, &quot;application/json&quot;)</span>
+<span class="lineno">   64 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.woff&quot;,  &quot;font/woff&quot;)</span>
+<span class="lineno">   65 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.woff2&quot;, &quot;font/woff2&quot;)</span>
+<span class="lineno">   66 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.ttf&quot;,   &quot;font/ttf&quot;)</span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.otf&quot;,   &quot;font/otf&quot;)</span>
+<span class="lineno">   68 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">   69 </span>
+<span class="lineno">   70 </span>siteMediaTypes :: [(Text, Text)]
+<span class="lineno">   71 </span><span class="decl"><span class="istickedoff">siteMediaTypes =</span>
+<span class="lineno">   72 </span><span class="spaces">  </span><span class="istickedoff">[ (&quot;.html&quot;, &quot;text/html; charset=utf-8&quot;)</span>
+<span class="lineno">   73 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.htm&quot;, &quot;text/html; charset=utf-8&quot;)</span>
+<span class="lineno">   74 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.css&quot;, &quot;text/css&quot;)</span>
+<span class="lineno">   75 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.txt&quot;, &quot;text/plain; charset=utf-8&quot;)</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.png&quot;, &quot;image/png&quot;)</span>
+<span class="lineno">   77 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.jpg&quot;, &quot;image/jpeg&quot;)</span>
+<span class="lineno">   78 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.jpeg&quot;, &quot;image/jpeg&quot;)</span>
+<span class="lineno">   79 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.gif&quot;, &quot;image/gif&quot;)</span>
+<span class="lineno">   80 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.webp&quot;, &quot;image/webp&quot;)</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.avif&quot;, &quot;image/avif&quot;)</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.bmp&quot;, &quot;image/bmp&quot;)</span>
+<span class="lineno">   83 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.ico&quot;, &quot;image/x-icon&quot;)</span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;.svg&quot;, &quot;image/svg+xml&quot;)</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">   86 </span>
+<span class="lineno">   87 </span>sitePreviewCsp :: Text
+<span class="lineno">   88 </span><span class="decl"><span class="istickedoff">sitePreviewCsp = T.intercalate &quot;; &quot;</span>
+<span class="lineno">   89 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;sandbox allow-same-origin&quot;</span>
+<span class="lineno">   90 </span><span class="spaces">  </span><span class="istickedoff">, &quot;default-src 'none'&quot;</span>
+<span class="lineno">   91 </span><span class="spaces">  </span><span class="istickedoff">, &quot;style-src 'self' 'unsafe-inline'&quot;</span>
+<span class="lineno">   92 </span><span class="spaces">  </span><span class="istickedoff">, &quot;img-src 'self'&quot;</span>
+<span class="lineno">   93 </span><span class="spaces">  </span><span class="istickedoff">, &quot;form-action 'none'&quot;</span>
+<span class="lineno">   94 </span><span class="spaces">  </span><span class="istickedoff">, &quot;base-uri 'none'&quot;</span>
+<span class="lineno">   95 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">   96 </span>
+<span class="lineno">   97 </span>sitePreviewOriginCsp :: Text
+<span class="lineno">   98 </span><span class="decl"><span class="istickedoff">sitePreviewOriginCsp = T.intercalate &quot;; &quot;</span>
+<span class="lineno">   99 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;sandbox allow-scripts allow-same-origin&quot;</span>
+<span class="lineno">  100 </span><span class="spaces">  </span><span class="istickedoff">, &quot;default-src 'none'&quot;</span>
+<span class="lineno">  101 </span><span class="spaces">  </span><span class="istickedoff">, &quot;script-src 'self' https:&quot;</span>
+<span class="lineno">  102 </span><span class="spaces">  </span><span class="istickedoff">, &quot;style-src 'self' 'unsafe-inline' https:&quot;</span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="istickedoff">, &quot;img-src 'self' data: https:&quot;</span>
+<span class="lineno">  104 </span><span class="spaces">  </span><span class="istickedoff">, &quot;font-src 'self' https:&quot;</span>
+<span class="lineno">  105 </span><span class="spaces">  </span><span class="istickedoff">, &quot;connect-src 'self' https:&quot;</span>
+<span class="lineno">  106 </span><span class="spaces">  </span><span class="istickedoff">, &quot;form-action 'none'&quot;</span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">, &quot;base-uri 'none'&quot;</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  109 </span>
+<span class="lineno">  110 </span>siteMessageCsp :: Text
+<span class="lineno">  111 </span><span class="decl"><span class="istickedoff">siteMessageCsp = T.intercalate &quot;; &quot;</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;sandbox&quot;</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">, &quot;default-src 'none'&quot;</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">, &quot;style-src 'unsafe-inline'&quot;</span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  116 </span>
+<span class="lineno">  117 </span>escapeHtml :: Text -&gt; Text
+<span class="lineno">  118 </span><span class="decl"><span class="istickedoff">escapeHtml t =</span>
+<span class="lineno">  119 </span><span class="spaces">  </span><span class="istickedoff">T.replace &quot;\&quot;&quot; &quot;&amp;quot;&quot;</span>
+<span class="lineno">  120 </span><span class="spaces">    </span><span class="istickedoff">(T.replace &quot;'&quot; &quot;&amp;#39;&quot;</span>
+<span class="lineno">  121 </span><span class="spaces">      </span><span class="istickedoff">(T.replace &quot;&gt;&quot; &quot;&amp;gt;&quot;</span>
+<span class="lineno">  122 </span><span class="spaces">        </span><span class="istickedoff">(T.replace &quot;&lt;&quot; &quot;&amp;lt;&quot;</span>
+<span class="lineno">  123 </span><span class="spaces">          </span><span class="istickedoff">(T.replace &quot;&amp;&quot; &quot;&amp;amp;&quot; t))))</span></span>
+<span class="lineno">  124 </span>
+<span class="lineno">  125 </span>siteMessagePage :: Text -&gt; Text -&gt; Text
+<span class="lineno">  126 </span><span class="decl"><span class="istickedoff">siteMessagePage root path =</span>
+<span class="lineno">  127 </span><span class="spaces">  </span><span class="istickedoff">T.concat</span>
+<span class="lineno">  128 </span><span class="spaces">    </span><span class="istickedoff">[ &quot;&lt;!DOCTYPE html&gt;&lt;html&gt;&lt;head&gt;&lt;meta charset=\&quot;utf-8\&quot;&gt;&quot;</span>
+<span class="lineno">  129 </span><span class="spaces">    </span><span class="istickedoff">, &quot;&lt;meta http-equiv=\&quot;x-content-type-options\&quot; content=\&quot;nosniff\&quot;&gt;&quot;</span>
+<span class="lineno">  130 </span><span class="spaces">    </span><span class="istickedoff">, &quot;&lt;meta name=\&quot;viewport\&quot; content=\&quot;width=device-width, initial-scale=1\&quot;&gt;&quot;</span>
+<span class="lineno">  131 </span><span class="spaces">    </span><span class="istickedoff">, &quot;&lt;title&gt;Not part of this site&lt;/title&gt;&quot;</span>
+<span class="lineno">  132 </span><span class="spaces">    </span><span class="istickedoff">, &quot;&lt;style&gt;&quot;</span>
+<span class="lineno">  133 </span><span class="spaces">    </span><span class="istickedoff">, &quot;:root{color-scheme:light dark}&quot;</span>
+<span class="lineno">  134 </span><span class="spaces">    </span><span class="istickedoff">, &quot;body{margin:0;padding:24px;font-family:system-ui,sans-serif;line-height:1.5;&quot;</span>
+<span class="lineno">  135 </span><span class="spaces">    </span><span class="istickedoff">, &quot;color:var(--text,#0F1A2E);background:var(--surface,#FFFFFF)}&quot;</span>
+<span class="lineno">  136 </span><span class="spaces">    </span><span class="istickedoff">, &quot;.muted{color:var(--muted,#46546E)}&quot;</span>
+<span class="lineno">  137 </span><span class="spaces">    </span><span class="istickedoff">, &quot;@media (prefers-color-scheme: dark){body{color:var(--text,#E6EDF7);&quot;</span>
+<span class="lineno">  138 </span><span class="spaces">    </span><span class="istickedoff">, &quot;background:var(--surface,#111A2B)}.muted{color:var(--muted,#A0AEC6)}}&quot;</span>
+<span class="lineno">  139 </span><span class="spaces">    </span><span class="istickedoff">, &quot;p{margin:0;max-width:60ch;overflow-wrap:anywhere}&quot;</span>
+<span class="lineno">  140 </span><span class="spaces">    </span><span class="istickedoff">, &quot;&lt;/style&gt;&lt;/head&gt;&lt;body&gt;&lt;p&gt;&quot;</span>
+<span class="lineno">  141 </span><span class="spaces">    </span><span class="istickedoff">, &quot;&lt;span class=\&quot;muted\&quot;&gt;This page isn&amp;#39;t part of&lt;/span&gt; &quot;</span>
+<span class="lineno">  142 </span><span class="spaces">    </span><span class="istickedoff">, escapeHtml root</span>
+<span class="lineno">  143 </span><span class="spaces">    </span><span class="istickedoff">, &quot;:&quot;</span>
+<span class="lineno">  144 </span><span class="spaces">    </span><span class="istickedoff">, &quot; &quot;</span>
+<span class="lineno">  145 </span><span class="spaces">    </span><span class="istickedoff">, escapeHtml path</span>
+<span class="lineno">  146 </span><span class="spaces">    </span><span class="istickedoff">, &quot;&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;&quot;</span>
+<span class="lineno">  147 </span><span class="spaces">    </span><span class="istickedoff">]</span></span>
+
+</pre>
+</body>
+</html>

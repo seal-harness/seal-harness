@@ -1,0 +1,88 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>module Seal.Command.Registry
+<span class="lineno">    2 </span>  ( CoreCommandDeps (..)
+<span class="lineno">    3 </span>  , coreCommandSpecs
+<span class="lineno">    4 </span>  , mintTabSession
+<span class="lineno">    5 </span>  ) where
+<span class="lineno">    6 </span>
+<span class="lineno">    7 </span>import Seal.Agent.Def.Backend (AgentDefBackend)
+<span class="lineno">    8 </span>import Seal.Command.Agent (agentCommandSpec)
+<span class="lineno">    9 </span>import Seal.Command.Model (ModelTranscriptWriter, modelCommandSpec)
+<span class="lineno">   10 </span>import Seal.Command.Provider (ProviderRuntime, providerCommandSpec)
+<span class="lineno">   11 </span>import Seal.Command.Repo (RepoTestSeam, repoCommandSpec)
+<span class="lineno">   12 </span>import Seal.Command.Session (sessionCommandSpec)
+<span class="lineno">   13 </span>import Seal.Command.Spec (CommandSpec)
+<span class="lineno">   14 </span>import Seal.Command.Stop (StopTranscriptWriter, stopCommandSpec)
+<span class="lineno">   15 </span>import Seal.Command.Tab (TabCloseNotifier, tabCommandSpec, terseGrammarSpec)
+<span class="lineno">   16 </span>import Seal.Config.Paths (SealPaths)
+<span class="lineno">   17 </span>import Data.Either (fromRight)
+<span class="lineno">   18 </span>import Seal.Config.File (RuntimeConfig, defaultRuntimeConfig, loadRuntimeConfig)
+<span class="lineno">   19 </span>import Data.Text (Text)
+<span class="lineno">   20 </span>import Seal.Session.Meta (SessionMeta)
+<span class="lineno">   21 </span>import Seal.Config.Machines (MachineName)
+<span class="lineno">   22 </span>import Seal.Session.Store (SessionRuntime, initSessionMeta)
+<span class="lineno">   23 </span>import Seal.SourceControl.Registry (RepoRegistryHandle)
+<span class="lineno">   24 </span>import Seal.Tabs (TabsHandle)
+<span class="lineno">   25 </span>import Seal.Tools.Exec.Abort (SessionAbortRegistry)
+<span class="lineno">   26 </span>import Seal.Agent.Runtime.RunRecord (RunRecordRegistry)
+<span class="lineno">   27 </span>import Seal.Vault.Commands (VaultRuntime, vaultCommandSpec)
+<span class="lineno">   28 </span>
+<span class="lineno">   29 </span>data CoreCommandDeps = CoreCommandDeps
+<span class="lineno">   30 </span>  { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ccdVault</span></span></span>       :: VaultRuntime
+<span class="lineno">   31 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ccdProvider</span></span></span>    :: ProviderRuntime
+<span class="lineno">   32 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ccdSession</span></span></span>     :: SessionRuntime
+<span class="lineno">   33 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ccdAgentDefs</span></span></span>   :: AgentDefBackend
+<span class="lineno">   34 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ccdCfgPath</span></span></span>     :: FilePath
+<span class="lineno">   35 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ccdPaths</span></span></span>       :: SealPaths
+<span class="lineno">   36 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ccdTabs</span></span></span>        :: TabsHandle
+<span class="lineno">   37 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ccdTabCloseNotifier</span></span></span> :: TabCloseNotifier
+<span class="lineno">   38 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ccdAbortReg</span></span></span>    :: SessionAbortRegistry
+<span class="lineno">   39 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ccdRunRecords</span></span></span>  :: RunRecordRegistry
+<span class="lineno">   40 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ccdStopWriter</span></span></span>  :: StopTranscriptWriter
+<span class="lineno">   41 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ccdModelWriter</span></span></span> :: ModelTranscriptWriter
+<span class="lineno">   42 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ccdRepoReg</span></span></span>     :: RepoRegistryHandle
+<span class="lineno">   43 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ccdRepoSeam</span></span></span>    :: Maybe RepoTestSeam
+<span class="lineno">   44 </span>  }
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>coreCommandSpecs :: CoreCommandDeps -&gt; [CommandSpec]
+<span class="lineno">   47 </span><span class="decl"><span class="nottickedoff">coreCommandSpecs d =</span>
+<span class="lineno">   48 </span><span class="spaces">  </span><span class="nottickedoff">[ vaultCommandSpec (ccdVault d)</span>
+<span class="lineno">   49 </span><span class="spaces">  </span><span class="nottickedoff">, providerCommandSpec (ccdProvider d)</span>
+<span class="lineno">   50 </span><span class="spaces">  </span><span class="nottickedoff">, sessionCommandSpec (ccdSession d)</span>
+<span class="lineno">   51 </span><span class="spaces">  </span><span class="nottickedoff">, modelCommandSpec (ccdProvider d) (ccdSession d) (ccdModelWriter d)</span>
+<span class="lineno">   52 </span><span class="spaces">  </span><span class="nottickedoff">, agentCommandSpec (ccdAgentDefs d) (ccdCfgPath d)</span>
+<span class="lineno">   53 </span><span class="spaces">  </span><span class="nottickedoff">, tabCommandSpec (ccdPaths d) (ccdTabs d) (ccdTabCloseNotifier d)</span>
+<span class="lineno">   54 </span><span class="spaces">      </span><span class="nottickedoff">(mintTabSession (ccdPaths d) (loadRuntimeConfig (ccdCfgPath d)) (ccdAgentDefs d) Nothing)</span>
+<span class="lineno">   55 </span><span class="spaces">  </span><span class="nottickedoff">, stopCommandSpec (ccdAbortReg d) (ccdRunRecords d) (ccdSession d) (ccdStopWriter d)</span>
+<span class="lineno">   56 </span><span class="spaces">  </span><span class="nottickedoff">, terseGrammarSpec</span>
+<span class="lineno">   57 </span><span class="spaces">  </span><span class="nottickedoff">]</span>
+<span class="lineno">   58 </span><span class="spaces">  </span><span class="nottickedoff">&lt;&gt; [ repoCommandSpec (ccdRepoReg d) seam | Just seam &lt;- [ccdRepoSeam d] ]</span></span>
+<span class="lineno">   59 </span>
+<span class="lineno">   60 </span>mintTabSession
+<span class="lineno">   61 </span>  :: SealPaths -&gt; IO (Either Text RuntimeConfig) -&gt; AgentDefBackend
+<span class="lineno">   62 </span>  -&gt; Maybe MachineName -&gt; IO SessionMeta
+<span class="lineno">   63 </span><span class="decl"><span class="istickedoff">mintTabSession paths loadCfg backend mMachine = do</span>
+<span class="lineno">   64 </span><span class="spaces">  </span><span class="istickedoff">eCfg &lt;- loadCfg</span>
+<span class="lineno">   65 </span><span class="spaces">  </span><span class="istickedoff">initSessionMeta <span class="nottickedoff">paths</span> (fromRight <span class="nottickedoff">defaultRuntimeConfig</span> eCfg) <span class="nottickedoff">backend</span> <span class="nottickedoff">mMachine</span></span></span>
+
+</pre>
+</body>
+</html>

@@ -1,0 +1,126 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.SourceControl.RefAdvert
+<span class="lineno">    3 </span>  ( RefAdvert (..)
+<span class="lineno">    4 </span>  , parseAdvertisement
+<span class="lineno">    5 </span>  , maxBranches
+<span class="lineno">    6 </span>  ) where
+<span class="lineno">    7 </span>
+<span class="lineno">    8 </span>import Data.ByteString (ByteString)
+<span class="lineno">    9 </span>import Data.ByteString qualified as BS
+<span class="lineno">   10 </span>import Data.ByteString.Char8 qualified as BC
+<span class="lineno">   11 </span>import Data.Char (isHexDigit)
+<span class="lineno">   12 </span>import Control.Monad (guard)
+<span class="lineno">   13 </span>import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
+<span class="lineno">   14 </span>import Data.Set qualified as Set
+<span class="lineno">   15 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   16 </span>
+<span class="lineno">   17 </span>import Seal.Tools.Args (BranchName, branchNameText, mkBranchName)
+<span class="lineno">   18 </span>
+<span class="lineno">   19 </span>data RefAdvert = RefAdvert
+<span class="lineno">   20 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_refAdvert_branches</span></span></span> :: ![BranchName]
+<span class="lineno">   21 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_refAdvert_default</span></span></span> :: !(Maybe BranchName)
+<span class="lineno">   22 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_refAdvert_truncated</span></span></span> :: !Bool
+<span class="lineno">   23 </span>  }
+<span class="lineno">   24 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   25 </span>
+<span class="lineno">   26 </span>maxBranches :: Int
+<span class="lineno">   27 </span><span class="decl"><span class="istickedoff">maxBranches = 500</span></span>
+<span class="lineno">   28 </span>
+<span class="lineno">   29 </span>data Pkt = PktFlush | PktData !ByteString
+<span class="lineno">   30 </span>
+<span class="lineno">   31 </span>pktLines :: ByteString -&gt; ([Pkt], Bool)
+<span class="lineno">   32 </span><span class="decl"><span class="istickedoff">pktLines = go []</span>
+<span class="lineno">   33 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   34 </span><span class="spaces">    </span><span class="istickedoff">go acc bs</span>
+<span class="lineno">   35 </span><span class="spaces">      </span><span class="istickedoff">| BS.null bs = (reverse acc, <span class="nottickedoff">False</span>)</span>
+<span class="lineno">   36 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = case pktLength (BS.take 4 bs) of</span>
+<span class="lineno">   37 </span><span class="spaces">          </span><span class="istickedoff">Just 0 -&gt; go (PktFlush : acc) (BS.drop 4 bs)</span>
+<span class="lineno">   38 </span><span class="spaces">          </span><span class="istickedoff">Just n</span>
+<span class="lineno">   39 </span><span class="spaces">            </span><span class="istickedoff">| n &gt;= 4 &amp;&amp; BS.length bs &gt;= n -&gt; go (PktData (BS.take (n - 4) (BS.drop 4 bs)) : acc) (BS.drop n bs)</span>
+<span class="lineno">   40 </span><span class="spaces">          </span><span class="istickedoff">_ -&gt; (reverse acc, <span class="nottickedoff">True</span>)</span></span>
+<span class="lineno">   41 </span>
+<span class="lineno">   42 </span>pktLength :: ByteString -&gt; Maybe Int
+<span class="lineno">   43 </span><span class="decl"><span class="istickedoff">pktLength h</span>
+<span class="lineno">   44 </span><span class="spaces">  </span><span class="istickedoff">| BS.length h == 4 &amp;&amp; BC.all isHexDigit h = Just (BS.foldl' (\a c -&gt; a * 16 + hexVal c) 0 h)</span>
+<span class="lineno">   45 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Nothing</span>
+<span class="lineno">   46 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   47 </span><span class="spaces">    </span><span class="istickedoff">hexVal c</span>
+<span class="lineno">   48 </span><span class="spaces">      </span><span class="istickedoff">| c &gt;= 48 &amp;&amp; c &lt;= 57 = fromIntegral c - 48</span>
+<span class="lineno">   49 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">c &gt;= 97 &amp;&amp; c &lt;= 102</span> = fromIntegral c - 87</span>
+<span class="lineno">   50 </span><span class="spaces">      </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> = <span class="nottickedoff">fromIntegral c - 55</span></span></span>
+<span class="lineno">   51 </span>
+<span class="lineno">   52 </span>parseAdvertisement :: Int -&gt; ByteString -&gt; Maybe RefAdvert
+<span class="lineno">   53 </span><span class="decl"><span class="istickedoff">parseAdvertisement cap body = case pkts of</span>
+<span class="lineno">   54 </span><span class="spaces">  </span><span class="istickedoff">PktData svc : PktFlush : rest</span>
+<span class="lineno">   55 </span><span class="spaces">    </span><span class="istickedoff">| stripNl svc == &quot;# service=git-upload-pack&quot; -&gt; Just (fromRefs rest)</span>
+<span class="lineno">   56 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; Nothing</span>
+<span class="lineno">   57 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   58 </span><span class="spaces">    </span><span class="istickedoff">(pkts, _) = pktLines body</span>
+<span class="lineno">   59 </span><span class="spaces">    </span><span class="istickedoff">fromRefs rest =</span>
+<span class="lineno">   60 </span><span class="spaces">      </span><span class="istickedoff">let (refPkts, after) = break isFlush rest</span>
+<span class="lineno">   61 </span><span class="spaces">          </span><span class="istickedoff">lines' = [ stripNl d | PktData d &lt;- refPkts ]</span>
+<span class="lineno">   62 </span><span class="spaces">          </span><span class="istickedoff">found = dedupe (mapMaybe (branchOf . refName) lines')</span>
+<span class="lineno">   63 </span><span class="spaces">          </span><span class="istickedoff">caps = listToMaybe [ BS.drop 1 c | l &lt;- lines', let c = BS.dropWhile (/= 0) l, <span class="tickonlytrue">not (BS.null c)</span> ]</span>
+<span class="lineno">   64 </span><span class="spaces">          </span><span class="istickedoff">ended = not (null after)</span>
+<span class="lineno">   65 </span><span class="spaces">      </span><span class="istickedoff">in RefAdvert</span>
+<span class="lineno">   66 </span><span class="spaces">           </span><span class="istickedoff">{ _refAdvert_branches = take cap found</span>
+<span class="lineno">   67 </span><span class="spaces">           </span><span class="istickedoff">, _refAdvert_default = caps &gt;&gt;= headTarget</span>
+<span class="lineno">   68 </span><span class="spaces">           </span><span class="istickedoff">, _refAdvert_truncated = not ended || length found &gt; cap</span>
+<span class="lineno">   69 </span><span class="spaces">           </span><span class="istickedoff">}</span>
+<span class="lineno">   70 </span><span class="spaces">    </span><span class="istickedoff">isFlush = \case</span>
+<span class="lineno">   71 </span><span class="spaces">      </span><span class="istickedoff">PktFlush -&gt; True</span>
+<span class="lineno">   72 </span><span class="spaces">      </span><span class="istickedoff">PktData _ -&gt; False</span></span>
+<span class="lineno">   73 </span>
+<span class="lineno">   74 </span>refName :: ByteString -&gt; Maybe ByteString
+<span class="lineno">   75 </span><span class="decl"><span class="istickedoff">refName l =</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="istickedoff">let (oid, rest) = BS.break (== 32) (BS.takeWhile (/= 0) l)</span>
+<span class="lineno">   77 </span><span class="spaces">  </span><span class="istickedoff">in if <span class="tickonlytrue">(BS.length oid == 40 || BS.length oid == 64) &amp;&amp; BC.all isHexDigit oid &amp;&amp; not (BS.null rest)</span></span>
+<span class="lineno">   78 </span><span class="spaces">       </span><span class="istickedoff">then Just (BS.drop 1 rest)</span>
+<span class="lineno">   79 </span><span class="spaces">       </span><span class="istickedoff">else <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">   80 </span>
+<span class="lineno">   81 </span>branchOf :: Maybe ByteString -&gt; Maybe BranchName
+<span class="lineno">   82 </span><span class="decl"><span class="istickedoff">branchOf mRef = do</span>
+<span class="lineno">   83 </span><span class="spaces">  </span><span class="istickedoff">ref &lt;- mRef</span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">raw &lt;- BS.stripPrefix &quot;refs/heads/&quot; ref</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">guard (not (BS.null raw) &amp;&amp; BS.length raw &lt;= 255)</span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">t &lt;- either (const Nothing) Just (TE.decodeUtf8' raw)</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">b &lt;- either (const Nothing) Just (mkBranchName t)</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">if branchNameText b == t then Just b else Nothing</span></span>
+<span class="lineno">   89 </span>
+<span class="lineno">   90 </span>headTarget :: ByteString -&gt; Maybe BranchName
+<span class="lineno">   91 </span><span class="decl"><span class="istickedoff">headTarget caps =</span>
+<span class="lineno">   92 </span><span class="spaces">  </span><span class="istickedoff">listToMaybe (mapMaybe (branchOf . BS.stripPrefix &quot;symref=HEAD:&quot;) (BC.words caps))</span></span>
+<span class="lineno">   93 </span>
+<span class="lineno">   94 </span>stripNl :: ByteString -&gt; ByteString
+<span class="lineno">   95 </span><span class="decl"><span class="istickedoff">stripNl b = fromMaybe <span class="nottickedoff">b</span> (BS.stripSuffix &quot;\n&quot; b)</span></span>
+<span class="lineno">   96 </span>
+<span class="lineno">   97 </span>dedupe :: [BranchName] -&gt; [BranchName]
+<span class="lineno">   98 </span><span class="decl"><span class="istickedoff">dedupe = go Set.empty</span>
+<span class="lineno">   99 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  100 </span><span class="spaces">    </span><span class="istickedoff">go _ [] = []</span>
+<span class="lineno">  101 </span><span class="spaces">    </span><span class="istickedoff">go seen (b : bs)</span>
+<span class="lineno">  102 </span><span class="spaces">      </span><span class="istickedoff">| Set.member (branchNameText b) seen = go seen bs</span>
+<span class="lineno">  103 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = b : go (Set.insert (branchNameText b) seen) bs</span></span>
+
+</pre>
+</body>
+</html>

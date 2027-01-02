@@ -1,0 +1,591 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE CPP #-}
+<span class="lineno">    2 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    3 </span>module Seal.Session.Workdir
+<span class="lineno">    4 </span>  ( WorkdirError (..)
+<span class="lineno">    5 </span>  , withMachineKeyRunner
+<span class="lineno">    6 </span>  , mkVaultArmedRunner
+<span class="lineno">    7 </span>  , withDirectSecret
+<span class="lineno">    8 </span>  , ensureSessionWorkdir
+<span class="lineno">    9 </span>  , cleanupSessionWorkdir
+<span class="lineno">   10 </span>  , remoteSessionWorkdirPath
+<span class="lineno">   11 </span>  , ensureRemoteSessionWorkdir
+<span class="lineno">   12 </span>  , mkSessionUntrustedIO
+<span class="lineno">   13 </span>  , SessionExec (..)
+<span class="lineno">   14 </span>  , mkSessionExec
+<span class="lineno">   15 </span>  , mkSessionExecFor
+<span class="lineno">   16 </span>  , mkSessionRoutingFor
+<span class="lineno">   17 </span>  , failClosedSessionExec
+<span class="lineno">   18 </span>  , isFailClosedSessionExec
+<span class="lineno">   19 </span>  ) where
+<span class="lineno">   20 </span>
+<span class="lineno">   21 </span>import Control.Exception (IOException, try)
+<span class="lineno">   22 </span>import Control.Monad (when)
+<span class="lineno">   23 </span>import Data.List (isPrefixOf)
+<span class="lineno">   24 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   25 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   26 </span>import Data.Text (Text)
+<span class="lineno">   27 </span>import Data.IORef (readIORef)
+<span class="lineno">   28 </span>import Data.Text qualified as T
+<span class="lineno">   29 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   30 </span>import System.Directory
+<span class="lineno">   31 </span>  ( canonicalizePath, createDirectoryIfMissing, doesDirectoryExist
+<span class="lineno">   32 </span>  , removeDirectoryRecursive )
+<span class="lineno">   33 </span>import System.FilePath (splitDirectories, (&lt;/&gt;))
+<span class="lineno">   34 </span>
+<span class="lineno">   35 </span>#if !defined(REMOTE_ONLY_UNTRUSTED)
+<span class="lineno">   36 </span>import Seal.Config.Machines
+<span class="lineno">   37 </span>  ( MachineName, MachineRegistry (..), MachineTarget (..), Selectable (..)
+<span class="lineno">   38 </span>  , localMachineName, machineNameText, resolveRegistryForSecurity
+<span class="lineno">   39 </span>  , secretVaultKey )
+<span class="lineno">   40 </span>#else
+<span class="lineno">   41 </span>import Seal.Config.Machines
+<span class="lineno">   42 </span>  ( MachineName, MachineRegistry (..), MachineTarget (..), Selectable (..)
+<span class="lineno">   43 </span>  , localMachineName, machineNameText, resolveRegistryForSecurity
+<span class="lineno">   44 </span>  , secretVaultKey )
+<span class="lineno">   45 </span>#endif
+<span class="lineno">   46 </span>import Seal.Config.Paths
+<span class="lineno">   47 </span>  ( SealPaths (..), machineKeysDir, sessionWorkdir, workdirsRoot )
+<span class="lineno">   48 </span>import Seal.Security.Vault (VaultHandle (..))
+<span class="lineno">   49 </span>import Seal.Vault.Commands (VaultRuntime (..))
+<span class="lineno">   50 </span>import Seal.Tools.Ssh.Agent
+<span class="lineno">   51 </span>  ( askpassEnvFor, askpassSecretEnv, keyFileNeedsPassphrase, writeMachineAskpassHelper )
+<span class="lineno">   52 </span>import Seal.Config.Security (SecurityConfig)
+<span class="lineno">   53 </span>import Seal.Core.Types (SessionId, sessionIdText, isValidSessionId)
+<span class="lineno">   54 </span>import Seal.Security.Path (WorkspaceRoot (..))
+<span class="lineno">   55 </span>import Seal.SourceControl.Clone (CloneDeps (..), stubCloneDeps)
+<span class="lineno">   56 </span>import Seal.Text.LineFile (maxScanBytes)
+<span class="lineno">   57 </span>import Seal.Tools.Exec.HostKeyAdoption
+<span class="lineno">   58 </span>  ( AdoptionOutcome (..), HostKeyAdoption (hkaAdopt) )
+<span class="lineno">   59 </span>#if !defined(REMOTE_ONLY_UNTRUSTED)
+<span class="lineno">   60 </span>import Seal.Tools.Exec.Machine
+<span class="lineno">   61 </span>  ( MachineError (..), MachineRouting, UnreachableReason (..)
+<span class="lineno">   62 </span>  , mkMachineRouting, mkStaticRouting
+<span class="lineno">   63 </span>  , resolveRegistryTarget, seedRouting )
+<span class="lineno">   64 </span>#else
+<span class="lineno">   65 </span>import Seal.Tools.Exec.Machine
+<span class="lineno">   66 </span>  ( MachineError (..), MachineRouting, UnreachableReason (..)
+<span class="lineno">   67 </span>  , mkMachineRouting
+<span class="lineno">   68 </span>  , resolveRegistryTarget, seedRouting )
+<span class="lineno">   69 </span>#endif
+<span class="lineno">   70 </span>import Katip qualified as K (ls)
+<span class="lineno">   71 </span>import Katip (Severity (..))
+<span class="lineno">   72 </span>import Seal.Logging.Global (globalLogIO)
+<span class="lineno">   73 </span>import Seal.Tools.Exec.Remote
+<span class="lineno">   74 </span>  (RemoteRunner (..), mkRealRemoteRunner, runRemoteShell)
+<span class="lineno">   75 </span>import Seal.Tools.Args (mkShellCommand)
+<span class="lineno">   76 </span>import Seal.Tools.Exec.Types
+<span class="lineno">   77 </span>  ( MachineKey (..), SshConfig (..), getRemotePath, keyFilePath
+<span class="lineno">   78 </span>  , machineNeedsVaultSecret, mkRemotePath )
+<span class="lineno">   79 </span>#if !defined(REMOTE_ONLY_UNTRUSTED)
+<span class="lineno">   80 </span>import Seal.Tools.Exec.UIO.Internal
+<span class="lineno">   81 </span>  ( UIOEnv (..), mkLocalUntrustedIO, mkTestUIOEnv, mkTestUIOEnvWith )
+<span class="lineno">   82 </span>#else
+<span class="lineno">   83 </span>import Seal.Tools.Exec.UIO.Internal (UIOEnv (..), mkTestUIOEnv)
+<span class="lineno">   84 </span>#endif
+<span class="lineno">   85 </span>import Seal.Tools.Exec.UntrustedIO
+<span class="lineno">   86 </span>  ( UntrustedIO, mkRemoteUntrustedIO
+<span class="lineno">   87 </span>  , mkRemoteUntrustedIOStub, mkRemoteUntrustedIOStubWithReason )
+<span class="lineno">   88 </span>#if !defined(REMOTE_ONLY_UNTRUSTED)
+<span class="lineno">   89 </span>import Seal.Tools.Exec.WorkdirFs
+<span class="lineno">   90 </span>  ( WorkdirFs, mkLocalWorkdirFs, mkRemoteWorkdirFs, mkWorkdirFsStub )
+<span class="lineno">   91 </span>#else
+<span class="lineno">   92 </span>import Seal.Tools.Exec.WorkdirFs
+<span class="lineno">   93 </span>  ( WorkdirFs, mkRemoteWorkdirFs, mkWorkdirFsStub )
+<span class="lineno">   94 </span>#endif
+<span class="lineno">   95 </span>
+<span class="lineno">   96 </span>data WorkdirError
+<span class="lineno">   97 </span>  = WdMkdirFailed FilePath Text
+<span class="lineno">   98 </span>  | WdRemoteMkdirFailed Text
+<span class="lineno">   99 </span>  | WdInvalidSessionId Text
+<span class="lineno">  100 </span>  | WdNotUnderWorkdirsRoot FilePath
+<span class="lineno">  101 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  102 </span>
+<span class="lineno">  103 </span>ensureSessionWorkdir :: SealPaths -&gt; SessionId -&gt; IO (Either WorkdirError FilePath)
+<span class="lineno">  104 </span><span class="decl"><span class="istickedoff">ensureSessionWorkdir paths sid = do</span>
+<span class="lineno">  105 </span><span class="spaces">  </span><span class="istickedoff">let sidText = sessionIdText sid</span>
+<span class="lineno">  106 </span><span class="spaces">  </span><span class="istickedoff">if <span class="tickonlyfalse">not (isValidSessionId sidText)</span></span>
+<span class="lineno">  107 </span><span class="spaces">    </span><span class="istickedoff">then <span class="nottickedoff">pure (Left (WdInvalidSessionId sidText))</span></span>
+<span class="lineno">  108 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  109 </span><span class="spaces">      </span><span class="istickedoff">let wdPath = sessionWorkdir paths sid</span>
+<span class="lineno">  110 </span><span class="spaces">      </span><span class="istickedoff">eResult &lt;- try (createDirectoryIfMissing True wdPath) :: IO (Either IOException ())</span>
+<span class="lineno">  111 </span><span class="spaces">      </span><span class="istickedoff">pure $ case eResult of</span>
+<span class="lineno">  112 </span><span class="spaces">        </span><span class="istickedoff">Left ioErr -&gt; Left (WdMkdirFailed <span class="nottickedoff">wdPath</span> <span class="nottickedoff">(T.pack (show ioErr))</span>)</span>
+<span class="lineno">  113 </span><span class="spaces">        </span><span class="istickedoff">Right _   -&gt; Right wdPath</span></span>
+<span class="lineno">  114 </span>
+<span class="lineno">  115 </span>cleanupSessionWorkdir :: SealPaths -&gt; SessionId -&gt; IO (Either WorkdirError ())
+<span class="lineno">  116 </span><span class="decl"><span class="istickedoff">cleanupSessionWorkdir paths sid = do</span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">let sidText = sessionIdText sid</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">if <span class="tickonlyfalse">not (isValidSessionId sidText)</span></span>
+<span class="lineno">  119 </span><span class="spaces">    </span><span class="istickedoff">then <span class="nottickedoff">pure (Left (WdInvalidSessionId sidText))</span></span>
+<span class="lineno">  120 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  121 </span><span class="spaces">      </span><span class="istickedoff">let wdPath = sessionWorkdir paths sid</span>
+<span class="lineno">  122 </span><span class="spaces">          </span><span class="istickedoff">wdRoot = workdirsRoot paths</span>
+<span class="lineno">  123 </span><span class="spaces">      </span><span class="istickedoff">exists &lt;- doesDirectoryExist wdPath</span>
+<span class="lineno">  124 </span><span class="spaces">      </span><span class="istickedoff">if not exists</span>
+<span class="lineno">  125 </span><span class="spaces">        </span><span class="istickedoff">then pure (Right <span class="nottickedoff">()</span>)</span>
+<span class="lineno">  126 </span><span class="spaces">        </span><span class="istickedoff">else do</span>
+<span class="lineno">  127 </span><span class="spaces">          </span><span class="istickedoff">canonWd &lt;- canonicalizePath wdPath</span>
+<span class="lineno">  128 </span><span class="spaces">          </span><span class="istickedoff">canonRoot &lt;- canonicalizePath wdRoot</span>
+<span class="lineno">  129 </span><span class="spaces">          </span><span class="istickedoff">if <span class="tickonlyfalse">not (splitDirectories canonRoot `isPrefixOf` splitDirectories canonWd)</span></span>
+<span class="lineno">  130 </span><span class="spaces">            </span><span class="istickedoff">then <span class="nottickedoff">pure (Left (WdNotUnderWorkdirsRoot canonWd))</span></span>
+<span class="lineno">  131 </span><span class="spaces">            </span><span class="istickedoff">else do</span>
+<span class="lineno">  132 </span><span class="spaces">              </span><span class="istickedoff">eResult &lt;- try (removeDirectoryRecursive canonWd) :: IO (Either IOException ())</span>
+<span class="lineno">  133 </span><span class="spaces">              </span><span class="istickedoff">pure $ case eResult of</span>
+<span class="lineno">  134 </span><span class="spaces">                </span><span class="istickedoff">Left ioErr -&gt; <span class="nottickedoff">Left (WdMkdirFailed canonWd (T.pack (show ioErr)))</span></span>
+<span class="lineno">  135 </span><span class="spaces">                </span><span class="istickedoff">Right _   -&gt; Right <span class="nottickedoff">()</span></span></span>
+<span class="lineno">  136 </span>
+<span class="lineno">  137 </span>remoteSessionWorkdirPath :: SshConfig -&gt; SessionId -&gt; Text
+<span class="lineno">  138 </span><span class="decl"><span class="istickedoff">remoteSessionWorkdirPath sshCfg sid =</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">getRemotePath (scWorkspace sshCfg) &lt;&gt; &quot;/workdirs/&quot; &lt;&gt; sessionIdText sid</span></span>
+<span class="lineno">  140 </span>
+<span class="lineno">  141 </span>ensureRemoteSessionWorkdir
+<span class="lineno">  142 </span>  :: SshConfig -&gt; RemoteRunner -&gt; SessionId
+<span class="lineno">  143 </span>  -&gt; IO (Either WorkdirError Text)
+<span class="lineno">  144 </span><span class="decl"><span class="istickedoff">ensureRemoteSessionWorkdir sshCfg runner sid = do</span>
+<span class="lineno">  145 </span><span class="spaces">  </span><span class="istickedoff">let sidText = sessionIdText sid</span>
+<span class="lineno">  146 </span><span class="spaces">  </span><span class="istickedoff">if <span class="tickonlyfalse">not (isValidSessionId sidText)</span></span>
+<span class="lineno">  147 </span><span class="spaces">    </span><span class="istickedoff">then <span class="nottickedoff">pure (Left (WdInvalidSessionId sidText))</span></span>
+<span class="lineno">  148 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  149 </span><span class="spaces">      </span><span class="istickedoff">let remoteWd = remoteSessionWorkdirPath sshCfg sid</span>
+<span class="lineno">  150 </span><span class="spaces">          </span><span class="istickedoff">cmdText = &quot;mkdir -p '&quot; &lt;&gt; T.unpack remoteWd &lt;&gt; &quot;'&quot;</span>
+<span class="lineno">  151 </span><span class="spaces">      </span><span class="istickedoff">case mkShellCommand (T.pack cmdText) of</span>
+<span class="lineno">  152 </span><span class="spaces">        </span><span class="istickedoff">Left _err -&gt; <span class="nottickedoff">pure (Left (WdRemoteMkdirFailed &quot;invalid mkdir command&quot;))</span></span>
+<span class="lineno">  153 </span><span class="spaces">        </span><span class="istickedoff">Right cmd -&gt; do</span>
+<span class="lineno">  154 </span><span class="spaces">          </span><span class="istickedoff">res &lt;- runRemoteShell Nothing runner sshCfg cmd</span>
+<span class="lineno">  155 </span><span class="spaces">          </span><span class="istickedoff">pure $ case res of</span>
+<span class="lineno">  156 </span><span class="spaces">            </span><span class="istickedoff">Left e   -&gt; Left (WdRemoteMkdirFailed (T.pack (show e)))</span>
+<span class="lineno">  157 </span><span class="spaces">            </span><span class="istickedoff">Right _  -&gt; Right remoteWd</span></span>
+<span class="lineno">  158 </span>
+<span class="lineno">  159 </span>ensureRemoteWorkdirAdopting
+<span class="lineno">  160 </span>  :: RemoteRunner -&gt; Maybe HostKeyAdoption -&gt; SessionId -&gt; MachineName
+<span class="lineno">  161 </span>  -&gt; SshConfig -&gt; IO (Either Text Text)
+<span class="lineno">  162 </span><span class="decl"><span class="istickedoff">ensureRemoteWorkdirAdopting runner mAdopt sid name sshCfg = do</span>
+<span class="lineno">  163 </span><span class="spaces">  </span><span class="istickedoff">r &lt;- ensureRemoteSessionWorkdir sshCfg runner sid</span>
+<span class="lineno">  164 </span><span class="spaces">  </span><span class="istickedoff">case r of</span>
+<span class="lineno">  165 </span><span class="spaces">    </span><span class="istickedoff">Right wd -&gt; pure (Right wd)</span>
+<span class="lineno">  166 </span><span class="spaces">    </span><span class="istickedoff">Left (WdRemoteMkdirFailed e)</span>
+<span class="lineno">  167 </span><span class="spaces">      </span><span class="istickedoff">| <span class="nottickedoff">&quot;ExecHostKeyMismatch&quot; `T.isInfixOf` e</span> -&gt;</span>
+<span class="lineno">  168 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">pure (Left &quot;host key changed; refusing to connect&quot;)</span></span>
+<span class="lineno">  169 </span><span class="spaces">      </span><span class="istickedoff">| <span class="nottickedoff">&quot;ExecHostKeyUnknown&quot; `T.isInfixOf` e</span> -&gt;</span>
+<span class="lineno">  170 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">case mAdopt of</span></span>
+<span class="lineno">  171 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">Nothing -&gt; pure (Left &quot;host key is not confirmed&quot;)</span></span>
+<span class="lineno">  172 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">Just hka -&gt; do</span></span>
+<span class="lineno">  173 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">o &lt;- hkaAdopt hka sid name sshCfg</span></span>
+<span class="lineno">  174 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">case o of</span></span>
+<span class="lineno">  175 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">Adopted -&gt; do</span></span>
+<span class="lineno">  176 </span><span class="spaces">                  </span><span class="istickedoff"><span class="nottickedoff">r2 &lt;- ensureRemoteSessionWorkdir sshCfg runner sid</span></span>
+<span class="lineno">  177 </span><span class="spaces">                  </span><span class="istickedoff"><span class="nottickedoff">pure (either (const (Left &quot;remote workdir creation failed&quot;)) Right r2)</span></span>
+<span class="lineno">  178 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">Declined       -&gt; pure (Left &quot;host key was not trusted&quot;)</span></span>
+<span class="lineno">  179 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">TimedOut       -&gt; pure (Left &quot;host key is not confirmed&quot;)</span></span>
+<span class="lineno">  180 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">DifferentKey   -&gt; pure (Left &quot;host key changed; refusing to connect&quot;)</span></span>
+<span class="lineno">  181 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">SelfKeyRefused -&gt; pure (Left &quot;host key is this machine's own key&quot;)</span></span>
+<span class="lineno">  182 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">ProbeFailed    -&gt; pure (Left &quot;host key could not be probed&quot;)</span></span>
+<span class="lineno">  183 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">AppendFailed   -&gt; pure (Left &quot;host key could not be recorded&quot;)</span></span>
+<span class="lineno">  184 </span><span class="spaces">    </span><span class="istickedoff">Left _ -&gt; <span class="nottickedoff">pure (Left &quot;remote workdir creation failed&quot;)</span></span></span>
+<span class="lineno">  185 </span>
+<span class="lineno">  186 </span>failClosedRoot :: WorkspaceRoot
+<span class="lineno">  187 </span><span class="decl"><span class="istickedoff">failClosedRoot = WorkspaceRoot &quot;/nonexistent-workdir-fail-closed&quot;</span></span>
+<span class="lineno">  188 </span>
+<span class="lineno">  189 </span>data SessionExec = SessionExec
+<span class="lineno">  190 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">seUIOEnv</span></span></span>        :: UIOEnv
+<span class="lineno">  191 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">seWorkdirFs</span></span></span>     :: WorkdirFs
+<span class="lineno">  192 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">seWorkspaceRoot</span></span></span> :: WorkspaceRoot
+<span class="lineno">  193 </span>  }
+<span class="lineno">  194 </span>
+<span class="lineno">  195 </span>mkSessionExec
+<span class="lineno">  196 </span>  :: SealPaths -&gt; SecurityConfig -&gt; SessionId
+<span class="lineno">  197 </span>  -&gt; CloneDeps -&gt; RemoteRunner -&gt; Maybe HostKeyAdoption
+<span class="lineno">  198 </span>  -&gt; IO SessionExec
+<span class="lineno">  199 </span><span class="decl"><span class="istickedoff">mkSessionExec paths secCfg sid cloneDeps runner mAdoption = do</span>
+<span class="lineno">  200 </span><span class="spaces">  </span><span class="istickedoff">eReg &lt;- resolveRegistryForSecurity paths secCfg</span>
+<span class="lineno">  201 </span><span class="spaces">  </span><span class="istickedoff">case eReg of</span>
+<span class="lineno">  202 </span><span class="spaces">    </span><span class="istickedoff">Left err -&gt; <span class="nottickedoff">pure (failClosedSessionExecWithReason cloneDeps</span></span>
+<span class="lineno">  203 </span><span class="spaces">                       </span><span class="istickedoff"><span class="nottickedoff">(&quot;machines.toml could not be read: &quot; &lt;&gt; err))</span></span>
+<span class="lineno">  204 </span><span class="spaces">    </span><span class="istickedoff">Right reg -&gt; case resolveRegistryTarget reg Nothing of</span>
+<span class="lineno">  205 </span><span class="spaces">      </span><span class="istickedoff">Left err -&gt; pure (failClosedSessionExecWithReason <span class="nottickedoff">cloneDeps</span></span>
+<span class="lineno">  206 </span><span class="spaces">                         </span><span class="istickedoff"><span class="nottickedoff">(&quot;this session's execution machine is unavailable: &quot;</span></span>
+<span class="lineno">  207 </span><span class="spaces">                           </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; T.pack (show err))</span>)</span>
+<span class="lineno">  208 </span><span class="spaces">      </span><span class="istickedoff">Right (_nm, MtLocal) -&gt; do</span>
+<span class="lineno">  209 </span><span class="spaces">        </span><span class="istickedoff">eWd &lt;- ensureSessionWorkdir paths sid</span>
+<span class="lineno">  210 </span><span class="spaces">        </span><span class="istickedoff">case eWd of</span>
+<span class="lineno">  211 </span><span class="spaces">          </span><span class="istickedoff">Right wd -&gt;</span>
+<span class="lineno">  212 </span><span class="spaces">            </span><span class="istickedoff">let wsRoot = WorkspaceRoot wd</span>
+<span class="lineno">  213 </span><span class="spaces">            </span><span class="istickedoff">in pure (mkLocalExec wsRoot cloneDeps)</span>
+<span class="lineno">  214 </span><span class="spaces">          </span><span class="istickedoff">Left err -&gt; pure (failClosedSessionExecWithReason <span class="nottickedoff">cloneDeps</span></span>
+<span class="lineno">  215 </span><span class="spaces">                              </span><span class="istickedoff"><span class="nottickedoff">(&quot;local workdir creation failed: &quot; &lt;&gt; T.pack (show err))</span>)</span>
+<span class="lineno">  216 </span><span class="spaces">      </span><span class="istickedoff">Right (nm, MtSsh sshCfg) -&gt; do</span>
+<span class="lineno">  217 </span><span class="spaces">          </span><span class="istickedoff">-- The machine may have an encrypted key whose passphrase lives in</span>
+<span class="lineno">  218 </span><span class="spaces">          </span><span class="istickedoff">-- the vault. Wrap the runner so every ssh child this session spawns</span>
+<span class="lineno">  219 </span><span class="spaces">          </span><span class="istickedoff">-- can decrypt it.</span>
+<span class="lineno">  220 </span><span class="spaces">          </span><span class="istickedoff">--</span>
+<span class="lineno">  221 </span><span class="spaces">          </span><span class="istickedoff">-- Any configured key may be encrypted, including a supplied one whose</span>
+<span class="lineno">  222 </span><span class="spaces">          </span><span class="istickedoff">-- encryption state the pure resolver could not learn. The vault is</span>
+<span class="lineno">  223 </span><span class="spaces">          </span><span class="istickedoff">-- read only when a key is configured at all; a keyless session never</span>
+<span class="lineno">  224 </span><span class="spaces">          </span><span class="istickedoff">-- touches 'cdVault', which is a deliberate bottom in 'stubCloneDeps'</span>
+<span class="lineno">  225 </span><span class="spaces">          </span><span class="istickedoff">-- (a non-Git opcode must never touch the Git credential surface).</span>
+<span class="lineno">  226 </span><span class="spaces">          </span><span class="istickedoff">mVault &lt;- if <span class="tickonlyfalse">machineNeedsVaultSecret (scKey sshCfg)</span></span>
+<span class="lineno">  227 </span><span class="spaces">                      </span><span class="istickedoff">then <span class="nottickedoff">readIORef (vrHandleRef (cdVault cloneDeps))</span></span>
+<span class="lineno">  228 </span><span class="spaces">                      </span><span class="istickedoff">else pure <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  229 </span><span class="spaces">          </span><span class="istickedoff">eRunner' &lt;- withMachineKeyRunner <span class="nottickedoff">paths</span> <span class="nottickedoff">nm</span> <span class="nottickedoff">mVault</span> sshCfg runner</span>
+<span class="lineno">  230 </span><span class="spaces">          </span><span class="istickedoff">case eRunner' of</span>
+<span class="lineno">  231 </span><span class="spaces">            </span><span class="istickedoff">Left why -&gt; <span class="nottickedoff">pure (failClosedSessionExecWithReason cloneDeps why)</span></span>
+<span class="lineno">  232 </span><span class="spaces">            </span><span class="istickedoff">Right runner' -&gt; do</span>
+<span class="lineno">  233 </span><span class="spaces">              </span><span class="istickedoff">eRemoteWd &lt;- ensureRemoteSessionWorkdir sshCfg runner' sid</span>
+<span class="lineno">  234 </span><span class="spaces">              </span><span class="istickedoff">case eRemoteWd of</span>
+<span class="lineno">  235 </span><span class="spaces">                </span><span class="istickedoff">Left (WdRemoteMkdirFailed errText)</span>
+<span class="lineno">  236 </span><span class="spaces">                  </span><span class="istickedoff">| <span class="tickonlyfalse">&quot;ExecHostKeyUnknown&quot; `T.isInfixOf` errText</span></span>
+<span class="lineno">  237 </span><span class="spaces">                    </span><span class="istickedoff">-&gt; <span class="nottickedoff">case mAdoption of</span></span>
+<span class="lineno">  238 </span><span class="spaces">                      </span><span class="istickedoff"><span class="nottickedoff">Nothing -&gt;</span></span>
+<span class="lineno">  239 </span><span class="spaces">                        </span><span class="istickedoff"><span class="nottickedoff">pure (failClosedSessionExecWithReason cloneDeps</span></span>
+<span class="lineno">  240 </span><span class="spaces">                               </span><span class="istickedoff"><span class="nottickedoff">(&quot;remote host key not in known_hosts (TOFU adoption not available). &quot;</span></span>
+<span class="lineno">  241 </span><span class="spaces">                                </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;Host: &quot; &lt;&gt; T.pack (show (scHost sshCfg))</span></span>
+<span class="lineno">  242 </span><span class="spaces">                                </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;. Add the key manually with: ssh-keyscan -H &quot;</span></span>
+<span class="lineno">  243 </span><span class="spaces">                                </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; hostText sshCfg</span></span>
+<span class="lineno">  244 </span><span class="spaces">                                </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; &gt;&gt; &quot; &lt;&gt; T.pack (scKnownHosts sshCfg)))</span></span>
+<span class="lineno">  245 </span><span class="spaces">                      </span><span class="istickedoff"><span class="nottickedoff">Just hka -&gt; do</span></span>
+<span class="lineno">  246 </span><span class="spaces">                        </span><span class="istickedoff"><span class="nottickedoff">outcome &lt;- hkaAdopt hka sid nm sshCfg</span></span>
+<span class="lineno">  247 </span><span class="spaces">                        </span><span class="istickedoff"><span class="nottickedoff">case outcome of</span></span>
+<span class="lineno">  248 </span><span class="spaces">                          </span><span class="istickedoff"><span class="nottickedoff">Adopted -&gt; do</span></span>
+<span class="lineno">  249 </span><span class="spaces">                            </span><span class="istickedoff"><span class="nottickedoff">eRetry &lt;- ensureRemoteSessionWorkdir sshCfg runner' sid</span></span>
+<span class="lineno">  250 </span><span class="spaces">                            </span><span class="istickedoff"><span class="nottickedoff">case eRetry of</span></span>
+<span class="lineno">  251 </span><span class="spaces">                              </span><span class="istickedoff"><span class="nottickedoff">Left retryErr -&gt; pure (failClosedSessionExecWithReason cloneDeps</span></span>
+<span class="lineno">  252 </span><span class="spaces">                                                      </span><span class="istickedoff"><span class="nottickedoff">(&quot;remote workdir creation failed after host-key adoption: &quot;</span></span>
+<span class="lineno">  253 </span><span class="spaces">                                                       </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; T.pack (show retryErr)))</span></span>
+<span class="lineno">  254 </span><span class="spaces">                              </span><span class="istickedoff"><span class="nottickedoff">Right remoteWdText -&gt; buildRemoteExec sshCfg remoteWdText cloneDeps runner'</span></span>
+<span class="lineno">  255 </span><span class="spaces">                          </span><span class="istickedoff"><span class="nottickedoff">other -&gt; pure (failClosedSessionExecWithReason cloneDeps</span></span>
+<span class="lineno">  256 </span><span class="spaces">                                          </span><span class="istickedoff"><span class="nottickedoff">(&quot;host-key adoption failed: &quot; &lt;&gt; T.pack (show other)))</span></span>
+<span class="lineno">  257 </span><span class="spaces">                </span><span class="istickedoff">Left err -&gt; pure (failClosedSessionExecWithReason <span class="nottickedoff">cloneDeps</span></span>
+<span class="lineno">  258 </span><span class="spaces">                                   </span><span class="istickedoff"><span class="nottickedoff">(&quot;remote workdir creation failed: &quot; &lt;&gt; T.pack (show err))</span>)</span>
+<span class="lineno">  259 </span><span class="spaces">                </span><span class="istickedoff">Right remoteWdText -&gt; buildRemoteExec sshCfg remoteWdText cloneDeps runner'</span>
+<span class="lineno">  260 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  261 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  262 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">hostText cfg = case scHost cfg of</span></span>
+<span class="lineno">  263 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">h -&gt; T.pack (show h)</span></span></span>
+<span class="lineno">  264 </span>
+<span class="lineno">  265 </span>#if !defined(REMOTE_ONLY_UNTRUSTED)
+<span class="lineno">  266 </span>localRouting :: UntrustedIO -&gt; CloneDeps -&gt; MachineRouting
+<span class="lineno">  267 </span><span class="decl"><span class="istickedoff">localRouting uio cloneDeps =</span>
+<span class="lineno">  268 </span><span class="spaces">  </span><span class="istickedoff">mkStaticRouting localMachineName [(<span class="nottickedoff">localMachineName</span>, <span class="nottickedoff">uio</span>, <span class="nottickedoff">cloneDeps</span>)]</span></span>
+<span class="lineno">  269 </span>#endif
+<span class="lineno">  270 </span>
+<span class="lineno">  271 </span>mkLocalExec :: WorkspaceRoot -&gt; CloneDeps -&gt; SessionExec
+<span class="lineno">  272 </span>#if defined(REMOTE_ONLY_UNTRUSTED)
+<span class="lineno">  273 </span>mkLocalExec _ cloneDeps =
+<span class="lineno">  274 </span>  failClosedSessionExecWithReason cloneDeps
+<span class="lineno">  275 </span>    &quot;this build has no local untrusted executor (allow_localhost = true is rejected)&quot;
+<span class="lineno">  276 </span>#else
+<span class="lineno">  277 </span><span class="decl"><span class="istickedoff">mkLocalExec wsRoot cloneDeps =</span>
+<span class="lineno">  278 </span><span class="spaces">  </span><span class="istickedoff">let uio = mkLocalUntrustedIO wsRoot</span>
+<span class="lineno">  279 </span><span class="spaces">  </span><span class="istickedoff">in SessionExec</span>
+<span class="lineno">  280 </span><span class="spaces">       </span><span class="istickedoff">{ seUIOEnv        = mkTestUIOEnvWith uio cloneDeps (localRouting <span class="nottickedoff">uio</span> <span class="nottickedoff">cloneDeps</span>)</span>
+<span class="lineno">  281 </span><span class="spaces">       </span><span class="istickedoff">, seWorkdirFs     = mkLocalWorkdirFs wsRoot maxScanBytes</span>
+<span class="lineno">  282 </span><span class="spaces">       </span><span class="istickedoff">, seWorkspaceRoot = wsRoot</span>
+<span class="lineno">  283 </span><span class="spaces">       </span><span class="istickedoff">}</span></span>
+<span class="lineno">  284 </span>#endif
+<span class="lineno">  285 </span>
+<span class="lineno">  286 </span>mkLocalExecAt :: SealPaths -&gt; SessionId -&gt; CloneDeps -&gt; IO SessionExec
+<span class="lineno">  287 </span><span class="decl"><span class="istickedoff">mkLocalExecAt paths sid cloneDeps = do</span>
+<span class="lineno">  288 </span><span class="spaces">  </span><span class="istickedoff">eWd &lt;- ensureSessionWorkdir paths sid</span>
+<span class="lineno">  289 </span><span class="spaces">  </span><span class="istickedoff">pure $ case eWd of</span>
+<span class="lineno">  290 </span><span class="spaces">    </span><span class="istickedoff">Right wd -&gt; mkLocalExec (WorkspaceRoot wd) cloneDeps</span>
+<span class="lineno">  291 </span><span class="spaces">    </span><span class="istickedoff">Left err -&gt; <span class="nottickedoff">failClosedSessionExecWithReason cloneDeps</span></span>
+<span class="lineno">  292 </span><span class="spaces">                  </span><span class="istickedoff"><span class="nottickedoff">(&quot;local workdir creation failed: &quot; &lt;&gt; T.pack (show err))</span></span></span>
+<span class="lineno">  293 </span>
+<span class="lineno">  294 </span>mkSessionExecFor
+<span class="lineno">  295 </span>  :: SealPaths -&gt; SecurityConfig -&gt; SessionId
+<span class="lineno">  296 </span>  -&gt; CloneDeps -&gt; RemoteRunner -&gt; Maybe HostKeyAdoption
+<span class="lineno">  297 </span>  -&gt; Maybe MachineName
+<span class="lineno">  298 </span>  -&gt; IO SessionExec
+<span class="lineno">  299 </span><span class="decl"><span class="istickedoff">mkSessionExecFor paths secCfg sid cloneDeps runner mAdoption mMachine = do</span>
+<span class="lineno">  300 </span><span class="spaces">  </span><span class="istickedoff">eReg &lt;- resolveRegistryForSecurity paths secCfg</span>
+<span class="lineno">  301 </span><span class="spaces">  </span><span class="istickedoff">case eReg of</span>
+<span class="lineno">  302 </span><span class="spaces">    </span><span class="istickedoff">Left err -&gt; <span class="nottickedoff">pure (failClosedSessionExecWithReason cloneDeps</span></span>
+<span class="lineno">  303 </span><span class="spaces">                       </span><span class="istickedoff"><span class="nottickedoff">(&quot;machines.toml could not be read: &quot; &lt;&gt; err))</span></span>
+<span class="lineno">  304 </span><span class="spaces">    </span><span class="istickedoff">Right reg -&gt; do</span>
+<span class="lineno">  305 </span><span class="spaces">      </span><span class="istickedoff">let resolvedName = case mMachine of</span>
+<span class="lineno">  306 </span><span class="spaces">            </span><span class="istickedoff">Just n  -&gt; Just n</span>
+<span class="lineno">  307 </span><span class="spaces">            </span><span class="istickedoff">Nothing -&gt; regDefault reg</span>
+<span class="lineno">  308 </span><span class="spaces">      </span><span class="istickedoff">case resolvedName of</span>
+<span class="lineno">  309 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; mkSessionExecWithRouting reg Nothing Nothing</span>
+<span class="lineno">  310 </span><span class="spaces">        </span><span class="istickedoff">Just name -&gt; case Map.lookup name (regMachines reg) of</span>
+<span class="lineno">  311 </span><span class="spaces">          </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">pure (failClosedSessionExecWithReason cloneDeps</span></span>
+<span class="lineno">  312 </span><span class="spaces">                            </span><span class="istickedoff"><span class="nottickedoff">(&quot;execution machine &quot; &lt;&gt; machineNameText name</span></span>
+<span class="lineno">  313 </span><span class="spaces">                              </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; is not configured&quot;))</span></span>
+<span class="lineno">  314 </span><span class="spaces">          </span><span class="istickedoff">Just target -&gt; mkSessionExecWithRouting reg (Just name) (Just target)</span>
+<span class="lineno">  315 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  316 </span><span class="spaces">    </span><span class="istickedoff">mkSessionExecWithRouting reg mName mTarget = do</span>
+<span class="lineno">  317 </span><span class="spaces">      </span><span class="istickedoff">exec &lt;- case mTarget of</span>
+<span class="lineno">  318 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; mkSessionExec paths secCfg sid cloneDeps <span class="nottickedoff">runner</span> <span class="nottickedoff">mAdoption</span></span>
+<span class="lineno">  319 </span><span class="spaces">        </span><span class="istickedoff">-- __`local`, built as local.__ It must not go through</span>
+<span class="lineno">  320 </span><span class="spaces">        </span><span class="istickedoff">-- 'mkSessionExec', whose &quot;no machine named&quot; path resolves the</span>
+<span class="lineno">  321 </span><span class="spaces">        </span><span class="istickedoff">-- configured DEFAULT: in an install whose default is a remote machine,</span>
+<span class="lineno">  322 </span><span class="spaces">        </span><span class="istickedoff">-- a session recorded on `local` would get a REMOTE exec while its</span>
+<span class="lineno">  323 </span><span class="spaces">        </span><span class="istickedoff">-- routing table said `local`, so its calls ran on the default machine</span>
+<span class="lineno">  324 </span><span class="spaces">        </span><span class="istickedoff">-- while the transcript named `local`.</span>
+<span class="lineno">  325 </span><span class="spaces">        </span><span class="istickedoff">Just MtLocal -&gt; mkLocalExecAt paths sid cloneDeps</span>
+<span class="lineno">  326 </span><span class="spaces">        </span><span class="istickedoff">Just (MtSsh sshCfg) -&gt; do</span>
+<span class="lineno">  327 </span><span class="spaces">          </span><span class="istickedoff">let machineName = fromMaybe <span class="nottickedoff">localMachineName</span> mName</span>
+<span class="lineno">  328 </span><span class="spaces">          </span><span class="istickedoff">mVault &lt;- if machineNeedsVaultSecret (scKey sshCfg)</span>
+<span class="lineno">  329 </span><span class="spaces">                      </span><span class="istickedoff">then readIORef (vrHandleRef (cdVault cloneDeps))</span>
+<span class="lineno">  330 </span><span class="spaces">                      </span><span class="istickedoff">else pure <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  331 </span><span class="spaces">          </span><span class="istickedoff">eRunner' &lt;- withMachineKeyRunner <span class="nottickedoff">paths</span> machineName mVault sshCfg runner</span>
+<span class="lineno">  332 </span><span class="spaces">          </span><span class="istickedoff">case eRunner' of</span>
+<span class="lineno">  333 </span><span class="spaces">            </span><span class="istickedoff">Left why -&gt; <span class="nottickedoff">pure (failClosedSessionExecWithReason cloneDeps why)</span></span>
+<span class="lineno">  334 </span><span class="spaces">            </span><span class="istickedoff">Right runner' -&gt; do</span>
+<span class="lineno">  335 </span><span class="spaces">              </span><span class="istickedoff">eRemoteWd &lt;- ensureRemoteWorkdirAdopting runner' <span class="nottickedoff">mAdoption</span> sid <span class="nottickedoff">machineName</span> sshCfg</span>
+<span class="lineno">  336 </span><span class="spaces">              </span><span class="istickedoff">case eRemoteWd of</span>
+<span class="lineno">  337 </span><span class="spaces">                </span><span class="istickedoff">Left why -&gt; <span class="nottickedoff">pure (failClosedSessionExecWithReason cloneDeps why)</span></span>
+<span class="lineno">  338 </span><span class="spaces">                </span><span class="istickedoff">Right remoteWdText -&gt; buildRemoteExec sshCfg remoteWdText cloneDeps runner'</span>
+<span class="lineno">  339 </span><span class="spaces">      </span><span class="istickedoff">withFullRouting <span class="nottickedoff">paths</span> reg <span class="nottickedoff">sid</span> <span class="nottickedoff">runner</span> <span class="nottickedoff">mAdoption</span> mName exec</span></span>
+<span class="lineno">  340 </span>
+<span class="lineno">  341 </span>withFullRouting
+<span class="lineno">  342 </span>  :: SealPaths
+<span class="lineno">  343 </span>  -&gt; MachineRegistry
+<span class="lineno">  344 </span>  -&gt; SessionId
+<span class="lineno">  345 </span>  -&gt; RemoteRunner
+<span class="lineno">  346 </span>  -&gt; Maybe HostKeyAdoption
+<span class="lineno">  347 </span>  -&gt; Maybe MachineName
+<span class="lineno">  348 </span>  -&gt; SessionExec
+<span class="lineno">  349 </span>  -&gt; IO SessionExec
+<span class="lineno">  350 </span><span class="decl"><span class="istickedoff">withFullRouting paths reg sid runner mAdoption mName exec</span>
+<span class="lineno">  351 </span><span class="spaces">  </span><span class="istickedoff">| isFailClosedSessionExec exec = pure exec</span>
+<span class="lineno">  352 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">  353 </span><span class="spaces">      </span><span class="istickedoff">let uio  = uieUntrustedIO (seUIOEnv exec)</span>
+<span class="lineno">  354 </span><span class="spaces">          </span><span class="istickedoff">deps = uieCloneDeps (seUIOEnv exec)</span>
+<span class="lineno">  355 </span><span class="spaces">          </span><span class="istickedoff">sessionMachine = fromMaybe localMachineName mName</span>
+<span class="lineno">  356 </span><span class="spaces">          </span><span class="istickedoff">selectable = Map.keys (regMachines reg)</span>
+<span class="lineno">  357 </span><span class="spaces">      </span><span class="istickedoff">routing &lt;- mkSessionRoutingFor uio deps sessionMachine selectable</span>
+<span class="lineno">  358 </span><span class="spaces">                   </span><span class="istickedoff"><span class="nottickedoff">(bootstrapMachine paths reg sid runner mAdoption)</span></span>
+<span class="lineno">  359 </span><span class="spaces">      </span><span class="istickedoff">pure exec { seUIOEnv = (seUIOEnv exec) { uieMachines = routing } }</span></span>
+<span class="lineno">  360 </span>
+<span class="lineno">  361 </span>bootstrapMachine
+<span class="lineno">  362 </span>  :: SealPaths
+<span class="lineno">  363 </span>  -&gt; MachineRegistry
+<span class="lineno">  364 </span>  -&gt; SessionId
+<span class="lineno">  365 </span>  -&gt; RemoteRunner
+<span class="lineno">  366 </span>  -&gt; Maybe HostKeyAdoption
+<span class="lineno">  367 </span>  -&gt; MachineName
+<span class="lineno">  368 </span>  -&gt; CloneDeps
+<span class="lineno">  369 </span>  -&gt; IO (Either MachineError (UntrustedIO, CloneDeps))
+<span class="lineno">  370 </span><span class="decl"><span class="nottickedoff">bootstrapMachine paths reg sid runner mAdoption name baseDeps = case Map.lookup name (regMachines reg) of</span>
+<span class="lineno">  371 </span><span class="spaces">  </span><span class="nottickedoff">Nothing -&gt; pure (Left (MachineGone name))</span>
+<span class="lineno">  372 </span><span class="spaces"></span><span class="nottickedoff">#if defined(REMOTE_ONLY_UNTRUSTED)</span>
+<span class="lineno">  373 </span><span class="spaces">  </span><span class="nottickedoff">Just MtLocal -&gt;</span>
+<span class="lineno">  374 </span><span class="spaces">    </span><span class="nottickedoff">pure (Left (MachineUnreachable name UrBootstrapFailed))</span>
+<span class="lineno">  375 </span><span class="spaces"></span><span class="nottickedoff">#else</span>
+<span class="lineno">  376 </span><span class="spaces">  </span><span class="nottickedoff">Just MtLocal -&gt;</span>
+<span class="lineno">  377 </span><span class="spaces">    </span><span class="nottickedoff">do</span>
+<span class="lineno">  378 </span><span class="spaces">      </span><span class="nottickedoff">eWd &lt;- ensureSessionWorkdir paths sid</span>
+<span class="lineno">  379 </span><span class="spaces">      </span><span class="nottickedoff">case eWd of</span>
+<span class="lineno">  380 </span><span class="spaces">        </span><span class="nottickedoff">Left _ -&gt;</span>
+<span class="lineno">  381 </span><span class="spaces">          </span><span class="nottickedoff">pure (Left (MachineUnreachable name UrBootstrapFailed))</span>
+<span class="lineno">  382 </span><span class="spaces">        </span><span class="nottickedoff">Right wsPath -&gt;</span>
+<span class="lineno">  383 </span><span class="spaces">          </span><span class="nottickedoff">pure (Right ( mkLocalUntrustedIO (WorkspaceRoot wsPath)</span>
+<span class="lineno">  384 </span><span class="spaces">                      </span><span class="nottickedoff">, baseDeps { cdIsRemote = False } ))</span>
+<span class="lineno">  385 </span><span class="spaces"></span><span class="nottickedoff">#endif</span>
+<span class="lineno">  386 </span><span class="spaces">  </span><span class="nottickedoff">Just (MtSsh sshCfg) -&gt; do</span>
+<span class="lineno">  387 </span><span class="spaces">    </span><span class="nottickedoff">mVault &lt;- if machineNeedsVaultSecret (scKey sshCfg)</span>
+<span class="lineno">  388 </span><span class="spaces">                </span><span class="nottickedoff">then readIORef (vrHandleRef (cdVault baseDeps))</span>
+<span class="lineno">  389 </span><span class="spaces">                </span><span class="nottickedoff">else pure Nothing</span>
+<span class="lineno">  390 </span><span class="spaces">    </span><span class="nottickedoff">eRunner' &lt;- withMachineKeyRunner paths name mVault sshCfg runner</span>
+<span class="lineno">  391 </span><span class="spaces">    </span><span class="nottickedoff">case eRunner' of</span>
+<span class="lineno">  392 </span><span class="spaces">      </span><span class="nottickedoff">Left _ -&gt; pure (Left (MachineUnreachable name UrAuthRejected))</span>
+<span class="lineno">  393 </span><span class="spaces">      </span><span class="nottickedoff">Right runner' -&gt; do</span>
+<span class="lineno">  394 </span><span class="spaces">        </span><span class="nottickedoff">eWd &lt;- ensureRemoteWorkdirAdopting runner' mAdoption sid name sshCfg</span>
+<span class="lineno">  395 </span><span class="spaces">        </span><span class="nottickedoff">case eWd of</span>
+<span class="lineno">  396 </span><span class="spaces">          </span><span class="nottickedoff">Left _ -&gt; pure (Left (MachineUnreachable name UrBootstrapFailed))</span>
+<span class="lineno">  397 </span><span class="spaces">          </span><span class="nottickedoff">Right wdText -&gt; case mkRemotePath wdText of</span>
+<span class="lineno">  398 </span><span class="spaces">            </span><span class="nottickedoff">Left _ -&gt; pure (Left (MachineUnreachable name UrBootstrapFailed))</span>
+<span class="lineno">  399 </span><span class="spaces">            </span><span class="nottickedoff">Right remotePath -&gt;</span>
+<span class="lineno">  400 </span><span class="spaces">              </span><span class="nottickedoff">let sshCfg' = sshCfg { scWorkspace = remotePath }</span>
+<span class="lineno">  401 </span><span class="spaces">              </span><span class="nottickedoff">in pure (Right ( mkRemoteUntrustedIO sshCfg' runner'</span>
+<span class="lineno">  402 </span><span class="spaces">                             </span><span class="nottickedoff">, baseDeps { cdIsRemote = True } ))</span></span>
+<span class="lineno">  403 </span>
+<span class="lineno">  404 </span>mkSessionRoutingFor
+<span class="lineno">  405 </span>  :: UntrustedIO
+<span class="lineno">  406 </span>  -&gt; CloneDeps
+<span class="lineno">  407 </span>  -&gt; MachineName
+<span class="lineno">  408 </span>  -&gt; [MachineName]
+<span class="lineno">  409 </span>  -&gt; (MachineName -&gt; CloneDeps -&gt; IO (Either MachineError (UntrustedIO, CloneDeps)))
+<span class="lineno">  410 </span>  -&gt; IO MachineRouting
+<span class="lineno">  411 </span><span class="decl"><span class="istickedoff">mkSessionRoutingFor sessionUio sessionDeps sessionMachine selectable bootstrap =</span>
+<span class="lineno">  412 </span><span class="spaces">  </span><span class="istickedoff">mkMachineRouting sessionMachine</span>
+<span class="lineno">  413 </span><span class="spaces">                   </span><span class="istickedoff">(map SelMachine selectable)</span>
+<span class="lineno">  414 </span><span class="spaces">                   </span><span class="istickedoff"><span class="nottickedoff">bootstrap</span></span>
+<span class="lineno">  415 </span><span class="spaces">                   </span><span class="istickedoff"><span class="nottickedoff">sessionDeps</span></span>
+<span class="lineno">  416 </span><span class="spaces">    </span><span class="istickedoff">&gt;&gt;= \routing -&gt; seedRouting routing [(sessionMachine, sessionUio, sessionDeps)]</span></span>
+<span class="lineno">  417 </span>
+<span class="lineno">  418 </span>buildRemoteExec :: SshConfig -&gt; Text -&gt; CloneDeps -&gt; RemoteRunner
+<span class="lineno">  419 </span>                -&gt; IO SessionExec
+<span class="lineno">  420 </span><span class="decl"><span class="istickedoff">buildRemoteExec sshCfg remoteWdText cloneDeps runner =</span>
+<span class="lineno">  421 </span><span class="spaces">  </span><span class="istickedoff">case mkRemotePath remoteWdText of</span>
+<span class="lineno">  422 </span><span class="spaces">    </span><span class="istickedoff">Left err -&gt; <span class="nottickedoff">pure (failClosedSessionExecWithReason cloneDeps</span></span>
+<span class="lineno">  423 </span><span class="spaces">                       </span><span class="istickedoff"><span class="nottickedoff">(&quot;invalid remote workdir path: &quot; &lt;&gt; err))</span></span>
+<span class="lineno">  424 </span><span class="spaces">    </span><span class="istickedoff">Right remotePath -&gt;</span>
+<span class="lineno">  425 </span><span class="spaces">      </span><span class="istickedoff">let sshCfg' = sshCfg { scWorkspace = remotePath }</span>
+<span class="lineno">  426 </span><span class="spaces">          </span><span class="istickedoff">wsRoot  = WorkspaceRoot (T.unpack (getRemotePath remotePath))</span>
+<span class="lineno">  427 </span><span class="spaces">          </span><span class="istickedoff">uio     = mkRemoteUntrustedIO sshCfg' runner</span>
+<span class="lineno">  428 </span><span class="spaces">          </span><span class="istickedoff">uioEnv  = mkTestUIOEnv uio cloneDeps</span>
+<span class="lineno">  429 </span><span class="spaces">          </span><span class="istickedoff">wfs     = mkRemoteWorkdirFs uioEnv <span class="nottickedoff">sshCfg'</span> wsRoot maxScanBytes</span>
+<span class="lineno">  430 </span><span class="spaces">      </span><span class="istickedoff">in pure SessionExec</span>
+<span class="lineno">  431 </span><span class="spaces">           </span><span class="istickedoff">{ seUIOEnv        = uioEnv</span>
+<span class="lineno">  432 </span><span class="spaces">           </span><span class="istickedoff">, seWorkdirFs     = wfs</span>
+<span class="lineno">  433 </span><span class="spaces">           </span><span class="istickedoff">, seWorkspaceRoot = wsRoot</span>
+<span class="lineno">  434 </span><span class="spaces">           </span><span class="istickedoff">}</span></span>
+<span class="lineno">  435 </span>
+<span class="lineno">  436 </span>failClosedSessionExec :: CloneDeps -&gt; SessionExec
+<span class="lineno">  437 </span><span class="decl"><span class="nottickedoff">failClosedSessionExec cloneDeps = SessionExec</span>
+<span class="lineno">  438 </span><span class="spaces">  </span><span class="nottickedoff">{ seUIOEnv        = mkTestUIOEnv mkRemoteUntrustedIOStub cloneDeps</span>
+<span class="lineno">  439 </span><span class="spaces">  </span><span class="nottickedoff">, seWorkdirFs     = mkWorkdirFsStub</span>
+<span class="lineno">  440 </span><span class="spaces">  </span><span class="nottickedoff">, seWorkspaceRoot = failClosedRoot</span>
+<span class="lineno">  441 </span><span class="spaces">  </span><span class="nottickedoff">}</span></span>
+<span class="lineno">  442 </span>
+<span class="lineno">  443 </span>failClosedSessionExecWithReason :: CloneDeps -&gt; Text -&gt; SessionExec
+<span class="lineno">  444 </span><span class="decl"><span class="istickedoff">failClosedSessionExecWithReason cloneDeps reason = SessionExec</span>
+<span class="lineno">  445 </span><span class="spaces">  </span><span class="istickedoff">{ seUIOEnv        = <span class="nottickedoff">mkTestUIOEnv (mkRemoteUntrustedIOStubWithReason reason) cloneDeps</span></span>
+<span class="lineno">  446 </span><span class="spaces">  </span><span class="istickedoff">, seWorkdirFs     = mkWorkdirFsStub</span>
+<span class="lineno">  447 </span><span class="spaces">  </span><span class="istickedoff">, seWorkspaceRoot = failClosedRoot</span>
+<span class="lineno">  448 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  449 </span>
+<span class="lineno">  450 </span>isFailClosedSessionExec :: SessionExec -&gt; Bool
+<span class="lineno">  451 </span><span class="decl"><span class="istickedoff">isFailClosedSessionExec e = seWorkspaceRoot e == failClosedRoot</span></span>
+<span class="lineno">  452 </span>
+<span class="lineno">  453 </span>mkSessionUntrustedIO
+<span class="lineno">  454 </span>  :: SealPaths -&gt; SecurityConfig -&gt; SessionId -&gt; IO UntrustedIO
+<span class="lineno">  455 </span><span class="decl"><span class="istickedoff">mkSessionUntrustedIO paths secCfg sid =</span>
+<span class="lineno">  456 </span><span class="spaces">  </span><span class="istickedoff">uieUntrustedIO . seUIOEnv</span>
+<span class="lineno">  457 </span><span class="spaces">    </span><span class="istickedoff">&lt;$&gt; mkSessionExec paths secCfg sid stubCloneDeps <span class="nottickedoff">mkRealRemoteRunner</span> <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  458 </span>
+<span class="lineno">  459 </span>withMachineKeyRunner
+<span class="lineno">  460 </span>  :: SealPaths
+<span class="lineno">  461 </span>  -&gt; MachineName
+<span class="lineno">  462 </span>  -&gt; Maybe VaultHandle
+<span class="lineno">  463 </span>  -&gt; SshConfig
+<span class="lineno">  464 </span>  -&gt; RemoteRunner
+<span class="lineno">  465 </span>  -&gt; IO (Either Text RemoteRunner)
+<span class="lineno">  466 </span><span class="decl"><span class="istickedoff">withMachineKeyRunner paths name mVault sshCfg runner =</span>
+<span class="lineno">  467 </span><span class="spaces">  </span><span class="istickedoff">case (scKey sshCfg, secretVaultKey name (scKey sshCfg)) of</span>
+<span class="lineno">  468 </span><span class="spaces">    </span><span class="istickedoff">(_, Nothing) -&gt; pure (Right runner)</span>
+<span class="lineno">  469 </span><span class="spaces">    </span><span class="istickedoff">(key, Just vaultKey) -&gt; case mVault of</span>
+<span class="lineno">  470 </span><span class="spaces">      </span><span class="istickedoff">Nothing</span>
+<span class="lineno">  471 </span><span class="spaces">        </span><span class="istickedoff">| isPassword key -&gt; pure (Left <span class="nottickedoff">noSecretMsg</span>)</span>
+<span class="lineno">  472 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; do</span>
+<span class="lineno">  473 </span><span class="spaces">            </span><span class="istickedoff">required &lt;- keyNeedsPassphrase' key</span>
+<span class="lineno">  474 </span><span class="spaces">            </span><span class="istickedoff">when required $ <span class="nottickedoff">globalLogIO WarningS (K.ls</span></span>
+<span class="lineno">  475 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">(&quot;[machine key] a key is configured but the vault is closed, so the &quot;</span></span>
+<span class="lineno">  476 </span><span class="spaces">                 </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;passphrase under \&quot;&quot; &lt;&gt; vaultKey &lt;&gt; &quot;\&quot; cannot be read&quot;))</span></span>
+<span class="lineno">  477 </span><span class="spaces">            </span><span class="istickedoff">pure (Right runner)</span>
+<span class="lineno">  478 </span><span class="spaces">      </span><span class="istickedoff">Just vh -&gt; do</span>
+<span class="lineno">  479 </span><span class="spaces">        </span><span class="istickedoff">eSecret &lt;- vhGet vh vaultKey</span>
+<span class="lineno">  480 </span><span class="spaces">        </span><span class="istickedoff">case eSecret of</span>
+<span class="lineno">  481 </span><span class="spaces">          </span><span class="istickedoff">Left _</span>
+<span class="lineno">  482 </span><span class="spaces">            </span><span class="istickedoff">| <span class="tickonlyfalse">isPassword key</span> -&gt; <span class="nottickedoff">pure (Left noSecretMsg)</span></span>
+<span class="lineno">  483 </span><span class="spaces">            </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; do</span>
+<span class="lineno">  484 </span><span class="spaces">                </span><span class="istickedoff">required &lt;- keyNeedsPassphrase' key</span>
+<span class="lineno">  485 </span><span class="spaces">                </span><span class="istickedoff">when required $ <span class="nottickedoff">globalLogIO WarningS (K.ls</span></span>
+<span class="lineno">  486 </span><span class="spaces">                  </span><span class="istickedoff"><span class="nottickedoff">(&quot;[machine key] no stored passphrase under \&quot;&quot; &lt;&gt; vaultKey</span></span>
+<span class="lineno">  487 </span><span class="spaces">                     </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;\&quot;; ssh will be unable to decrypt this machine's key&quot;))</span></span>
+<span class="lineno">  488 </span><span class="spaces">                </span><span class="istickedoff">pure (Right runner)</span>
+<span class="lineno">  489 </span><span class="spaces">          </span><span class="istickedoff">Right bytes -&gt; do</span>
+<span class="lineno">  490 </span><span class="spaces">            </span><span class="istickedoff">armed &lt;- armRunner paths (TE.decodeUtf8Lenient bytes) runner</span>
+<span class="lineno">  491 </span><span class="spaces">            </span><span class="istickedoff">globalLogIO <span class="nottickedoff">NoticeS</span> <span class="nottickedoff">(K.ls</span></span>
+<span class="lineno">  492 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">(&quot;[machine key] &quot; &lt;&gt; T.pack (fromMaybe &quot;?&quot; (keyFilePath (scKey sshCfg)))</span></span>
+<span class="lineno">  493 </span><span class="spaces">                 </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; -&gt; askpass armed&quot;))</span></span>
+<span class="lineno">  494 </span><span class="spaces">            </span><span class="istickedoff">pure (Right armed)</span>
+<span class="lineno">  495 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  496 </span><span class="spaces">    </span><span class="istickedoff">isPassword = \case</span>
+<span class="lineno">  497 </span><span class="spaces">      </span><span class="istickedoff">MkPassword _ -&gt; True</span>
+<span class="lineno">  498 </span><span class="spaces">      </span><span class="istickedoff">_            -&gt; False</span>
+<span class="lineno">  499 </span><span class="spaces">    </span><span class="istickedoff">keyNeedsPassphrase' = \case</span>
+<span class="lineno">  500 </span><span class="spaces">      </span><span class="istickedoff">MkNone          -&gt; <span class="nottickedoff">pure False</span></span>
+<span class="lineno">  501 </span><span class="spaces">      </span><span class="istickedoff">MkPassword _    -&gt; <span class="nottickedoff">pure True</span></span>
+<span class="lineno">  502 </span><span class="spaces">      </span><span class="istickedoff">k'              -&gt; maybe <span class="nottickedoff">(pure False)</span> keyFileNeedsPassphrase (keyFilePath k')</span>
+<span class="lineno">  503 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">noSecretMsg =</span></span>
+<span class="lineno">  504 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">&quot;this machine signs in with a password, but no password is stored for it. &quot;</span></span>
+<span class="lineno">  505 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;Add one in the machine's settings.&quot;</span></span></span>
+<span class="lineno">  506 </span>
+<span class="lineno">  507 </span>mkVaultArmedRunner
+<span class="lineno">  508 </span>  :: SealPaths
+<span class="lineno">  509 </span>  -&gt; MachineName
+<span class="lineno">  510 </span>  -&gt; IO (Maybe VaultHandle)
+<span class="lineno">  511 </span>  -&gt; SshConfig
+<span class="lineno">  512 </span>  -&gt; RemoteRunner
+<span class="lineno">  513 </span>  -&gt; RemoteRunner
+<span class="lineno">  514 </span><span class="decl"><span class="istickedoff">mkVaultArmedRunner paths name getVault sshCfg base =</span>
+<span class="lineno">  515 </span><span class="spaces">  </span><span class="istickedoff">RemoteRunner</span>
+<span class="lineno">  516 </span><span class="spaces">    </span><span class="istickedoff">{ runRemote      = \mSink argv -&gt;</span>
+<span class="lineno">  517 </span><span class="spaces">        </span><span class="istickedoff">armed (\r -&gt; runRemote r <span class="nottickedoff">mSink</span> argv)</span>
+<span class="lineno">  518 </span><span class="spaces">    </span><span class="istickedoff">, runRemoteStdin = <span class="nottickedoff">\mSink argv stdinBytes -&gt;</span></span>
+<span class="lineno">  519 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">armed (\r -&gt; runRemoteStdin r mSink argv stdinBytes)</span></span>
+<span class="lineno">  520 </span><span class="spaces">    </span><span class="istickedoff">, runRemoteStdinEnv = <span class="nottickedoff">\mSink extra argv stdinBytes -&gt;</span></span>
+<span class="lineno">  521 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">armed (\r -&gt; runRemoteStdinEnv r mSink extra argv stdinBytes)</span></span>
+<span class="lineno">  522 </span><span class="spaces">    </span><span class="istickedoff">, runRemoteEnv   = <span class="nottickedoff">\mSink extra argv -&gt;</span></span>
+<span class="lineno">  523 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">armed (\r -&gt; runRemoteEnv r mSink extra argv)</span></span>
+<span class="lineno">  524 </span><span class="spaces">    </span><span class="istickedoff">, runRemoteBytes = <span class="nottickedoff">runRemoteBytes base</span></span>
+<span class="lineno">  525 </span><span class="spaces">    </span><span class="istickedoff">, runRemoteStream = <span class="nottickedoff">runRemoteStream base</span></span>
+<span class="lineno">  526 </span><span class="spaces">    </span><span class="istickedoff">}</span>
+<span class="lineno">  527 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  528 </span><span class="spaces">    </span><span class="istickedoff">armed :: (RemoteRunner -&gt; IO a) -&gt; IO a</span>
+<span class="lineno">  529 </span><span class="spaces">    </span><span class="istickedoff">armed act =</span>
+<span class="lineno">  530 </span><span class="spaces">      </span><span class="istickedoff">case secretVaultKey <span class="nottickedoff">name</span> (scKey sshCfg) of</span>
+<span class="lineno">  531 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">act base</span></span>
+<span class="lineno">  532 </span><span class="spaces">        </span><span class="istickedoff">Just vaultKey -&gt; do</span>
+<span class="lineno">  533 </span><span class="spaces">          </span><span class="istickedoff">mVault &lt;- getVault</span>
+<span class="lineno">  534 </span><span class="spaces">          </span><span class="istickedoff">case mVault of</span>
+<span class="lineno">  535 </span><span class="spaces">            </span><span class="istickedoff">Nothing -&gt; act base</span>
+<span class="lineno">  536 </span><span class="spaces">            </span><span class="istickedoff">Just vh -&gt; do</span>
+<span class="lineno">  537 </span><span class="spaces">              </span><span class="istickedoff">eSecret &lt;- vhGet vh vaultKey</span>
+<span class="lineno">  538 </span><span class="spaces">              </span><span class="istickedoff">case eSecret of</span>
+<span class="lineno">  539 </span><span class="spaces">                </span><span class="istickedoff">Left _ -&gt; <span class="nottickedoff">act base</span></span>
+<span class="lineno">  540 </span><span class="spaces">                </span><span class="istickedoff">Right bytes -&gt; do</span>
+<span class="lineno">  541 </span><span class="spaces">                  </span><span class="istickedoff">armedRunner &lt;- armRunner paths (TE.decodeUtf8Lenient bytes) base</span>
+<span class="lineno">  542 </span><span class="spaces">                  </span><span class="istickedoff">act armedRunner</span></span>
+<span class="lineno">  543 </span>
+<span class="lineno">  544 </span>withDirectSecret :: SealPaths -&gt; Text -&gt; RemoteRunner -&gt; IO RemoteRunner
+<span class="lineno">  545 </span><span class="decl"><span class="istickedoff">withDirectSecret = armRunner</span></span>
+<span class="lineno">  546 </span>
+<span class="lineno">  547 </span>armRunner :: SealPaths -&gt; Text -&gt; RemoteRunner -&gt; IO RemoteRunner
+<span class="lineno">  548 </span><span class="decl"><span class="istickedoff">armRunner paths secret runner = do</span>
+<span class="lineno">  549 </span><span class="spaces">  </span><span class="istickedoff">let helper = machineKeysDir paths &lt;/&gt; &quot;askpass&quot;</span>
+<span class="lineno">  550 </span><span class="spaces">      </span><span class="istickedoff">overrides = askpassEnvFor <span class="nottickedoff">helper</span> ++ askpassSecretEnv secret</span>
+<span class="lineno">  551 </span><span class="spaces">      </span><span class="istickedoff">withOverrides extra = extra ++ overrides</span>
+<span class="lineno">  552 </span><span class="spaces">      </span><span class="istickedoff">allowAskpass = concatMap $ \a -&gt; case a of</span>
+<span class="lineno">  553 </span><span class="spaces">        </span><span class="istickedoff">&quot;BatchMode=yes&quot; -&gt;</span>
+<span class="lineno">  554 </span><span class="spaces">          </span><span class="istickedoff">[&quot;BatchMode=no&quot;, &quot;-o&quot;, &quot;PreferredAuthentications=publickey&quot;]</span>
+<span class="lineno">  555 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; [a]</span>
+<span class="lineno">  556 </span><span class="spaces">  </span><span class="istickedoff">writeMachineAskpassHelper helper</span>
+<span class="lineno">  557 </span><span class="spaces">  </span><span class="istickedoff">pure runner</span>
+<span class="lineno">  558 </span><span class="spaces">    </span><span class="istickedoff">{ runRemote      = \mSink argv -&gt;</span>
+<span class="lineno">  559 </span><span class="spaces">        </span><span class="istickedoff">runRemoteEnv runner <span class="nottickedoff">mSink</span> (withOverrides []) (allowAskpass argv)</span>
+<span class="lineno">  560 </span><span class="spaces">    </span><span class="istickedoff">, runRemoteStdin = \mSink argv stdinBytes -&gt;</span>
+<span class="lineno">  561 </span><span class="spaces">        </span><span class="istickedoff">runRemoteStdinEnv runner <span class="nottickedoff">mSink</span> <span class="nottickedoff">(withOverrides [])</span> (allowAskpass argv) stdinBytes</span>
+<span class="lineno">  562 </span><span class="spaces">    </span><span class="istickedoff">, runRemoteStdinEnv = <span class="nottickedoff">\mSink extra argv stdinBytes -&gt;</span></span>
+<span class="lineno">  563 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">runRemoteStdinEnv runner mSink (withOverrides extra) (allowAskpass argv) stdinBytes</span></span>
+<span class="lineno">  564 </span><span class="spaces">    </span><span class="istickedoff">, runRemoteEnv   = \mSink extra argv -&gt;</span>
+<span class="lineno">  565 </span><span class="spaces">        </span><span class="istickedoff">runRemoteEnv runner <span class="nottickedoff">mSink</span> (withOverrides extra) <span class="nottickedoff">(allowAskpass argv)</span></span>
+<span class="lineno">  566 </span><span class="spaces">    </span><span class="istickedoff">, runRemoteBytes = <span class="nottickedoff">runRemoteBytes runner</span></span>
+<span class="lineno">  567 </span><span class="spaces">    </span><span class="istickedoff">, runRemoteStream = <span class="nottickedoff">runRemoteStream runner</span></span>
+<span class="lineno">  568 </span><span class="spaces">    </span><span class="istickedoff">}</span></span>
+
+</pre>
+</body>
+</html>

@@ -1,0 +1,83 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Routing.Route
+<span class="lineno">    3 </span>  ( ParseError (..)
+<span class="lineno">    4 </span>  , RoutingDecision (..)
+<span class="lineno">    5 </span>  , route
+<span class="lineno">    6 </span>  , terseSynopsis
+<span class="lineno">    7 </span>  ) where
+<span class="lineno">    8 </span>
+<span class="lineno">    9 </span>import Data.Text (Text)
+<span class="lineno">   10 </span>import Data.Text qualified as T
+<span class="lineno">   11 </span>
+<span class="lineno">   12 </span>import Seal.Handles.Tab (TabIndex, tabIndexFromText)
+<span class="lineno">   13 </span>import Seal.Tabs.Types (TabSlashCommand (..))
+<span class="lineno">   14 </span>
+<span class="lineno">   15 </span>newtype ParseError = ParseError Text
+<span class="lineno">   16 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   17 </span>
+<span class="lineno">   18 </span>data RoutingDecision
+<span class="lineno">   19 </span>  = Focus TabIndex
+<span class="lineno">   20 </span>  | Inject TabIndex Text
+<span class="lineno">   21 </span>  | Plain Text
+<span class="lineno">   22 </span>  | TabCommand TabSlashCommand
+<span class="lineno">   23 </span>  | CurrentTab
+<span class="lineno">   24 </span>  | NewSession Text
+<span class="lineno">   25 </span>  | SlashCommand Text
+<span class="lineno">   26 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   27 </span>
+<span class="lineno">   28 </span>route :: Text -&gt; Either ParseError RoutingDecision
+<span class="lineno">   29 </span><span class="decl"><span class="istickedoff">route t</span>
+<span class="lineno">   30 </span><span class="spaces">  </span><span class="istickedoff">| T.null t             = Right (Plain t)</span>
+<span class="lineno">   31 </span><span class="spaces">  </span><span class="istickedoff">| T.head t /= '/'      = Right (Plain t)</span>
+<span class="lineno">   32 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>            =</span>
+<span class="lineno">   33 </span><span class="spaces">      </span><span class="istickedoff">let rest = T.drop 1 t</span>
+<span class="lineno">   34 </span><span class="spaces">          </span><span class="istickedoff">(tok, after) = T.break (== ' ') rest</span>
+<span class="lineno">   35 </span><span class="spaces">      </span><span class="istickedoff">in if <span class="tickonlyfalse">T.null rest</span></span>
+<span class="lineno">   36 </span><span class="spaces">           </span><span class="istickedoff">then <span class="nottickedoff">Right (Plain &quot;/&quot;)</span></span>
+<span class="lineno">   37 </span><span class="spaces">           </span><span class="istickedoff">else case tabIndexFromText tok of</span>
+<span class="lineno">   38 </span><span class="spaces">             </span><span class="istickedoff">Right idx -&gt; Right (focusOrInject idx after)</span>
+<span class="lineno">   39 </span><span class="spaces">             </span><span class="istickedoff">Left _ | rest == &quot;tab&quot; -&gt;</span>
+<span class="lineno">   40 </span><span class="spaces">                  </span><span class="istickedoff">Right CurrentTab</span>
+<span class="lineno">   41 </span><span class="spaces">               </span><span class="istickedoff">| rest == &quot;new&quot; || T.isPrefixOf &quot;new &quot; rest -&gt;</span>
+<span class="lineno">   42 </span><span class="spaces">                  </span><span class="istickedoff">Right (NewSession (stripNewPrefix rest))</span>
+<span class="lineno">   43 </span><span class="spaces">               </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt;</span>
+<span class="lineno">   44 </span><span class="spaces">                  </span><span class="istickedoff">Right (SlashCommand rest)</span></span>
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>stripNewPrefix :: Text -&gt; Text
+<span class="lineno">   47 </span><span class="decl"><span class="istickedoff">stripNewPrefix rest =</span>
+<span class="lineno">   48 </span><span class="spaces">  </span><span class="istickedoff">if rest == &quot;new&quot;</span>
+<span class="lineno">   49 </span><span class="spaces">    </span><span class="istickedoff">then &quot;&quot;</span>
+<span class="lineno">   50 </span><span class="spaces">    </span><span class="istickedoff">else T.drop 1 (snd (T.breakOn &quot; &quot; rest))</span></span>
+<span class="lineno">   51 </span>
+<span class="lineno">   52 </span>focusOrInject :: TabIndex -&gt; Text -&gt; RoutingDecision
+<span class="lineno">   53 </span><span class="decl"><span class="istickedoff">focusOrInject idx after</span>
+<span class="lineno">   54 </span><span class="spaces">  </span><span class="istickedoff">| T.null (T.strip after) = Focus idx</span>
+<span class="lineno">   55 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>               =</span>
+<span class="lineno">   56 </span><span class="spaces">      </span><span class="istickedoff">let payload = T.drop 1 after</span>
+<span class="lineno">   57 </span><span class="spaces">      </span><span class="istickedoff">in Inject idx payload</span></span>
+<span class="lineno">   58 </span>
+<span class="lineno">   59 </span>terseSynopsis :: Text
+<span class="lineno">   60 </span><span class="decl"><span class="istickedoff">terseSynopsis = &quot;/N [payload]  Switch to tab N (0-9a-z, or two chars with a digit), or inject payload into it&quot;</span></span>
+
+</pre>
+</body>
+</html>

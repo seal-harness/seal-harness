@@ -1,0 +1,113 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Channels.Chat.Class
+<span class="lineno">    3 </span>  ( ChatChannel (..)
+<span class="lineno">    4 </span>  , ChunkUnit (..)
+<span class="lineno">    5 </span>  , QuestionOption (..)
+<span class="lineno">    6 </span>  , ProgressStyle (..)
+<span class="lineno">    7 </span>  ) where
+<span class="lineno">    8 </span>
+<span class="lineno">    9 </span>import Data.ByteString (ByteString)
+<span class="lineno">   10 </span>import Data.Text (Text)
+<span class="lineno">   11 </span>
+<span class="lineno">   12 </span>import Seal.Channels.Chat.Types (InboundMessage, ChatMessageId, ReceivedAttachment)
+<span class="lineno">   13 </span>
+<span class="lineno">   14 </span>data ProgressStyle
+<span class="lineno">   15 </span>  = PsSeparateMessages
+<span class="lineno">   16 </span>  | PsSingleBubble
+<span class="lineno">   17 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   18 </span>
+<span class="lineno">   19 </span>data ChunkUnit
+<span class="lineno">   20 </span>  = ChunkUtf8Bytes
+<span class="lineno">   21 </span>  | ChunkUtf16Units
+<span class="lineno">   22 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   23 </span>
+<span class="lineno">   24 </span>data QuestionOption = QuestionOption
+<span class="lineno">   25 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">qoLabel</span></span></span>       :: !Text
+<span class="lineno">   26 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">qoDescription</span></span></span> :: !Text
+<span class="lineno">   27 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   28 </span>
+<span class="lineno">   29 </span>class ChatChannel c where
+<span class="lineno">   30 </span>  ccReceive :: c -&gt; IO (Maybe InboundMessage)
+<span class="lineno">   31 </span>
+<span class="lineno">   32 </span>  ccSend :: c -&gt; Text -&gt; IO ()
+<span class="lineno">   33 </span>
+<span class="lineno">   34 </span>  ccSendWithId :: c -&gt; Text -&gt; IO (Maybe ChatMessageId)
+<span class="lineno">   35 </span>
+<span class="lineno">   36 </span>  ccEditMessage :: c -&gt; ChatMessageId -&gt; Text -&gt; IO Bool
+<span class="lineno">   37 </span>
+<span class="lineno">   38 </span>  -- | Send a message that must NOT raise a platform notification, returning
+<span class="lineno">   39 </span>  -- its id so it can be edited later. Used for a turn's progress bubble: the
+<span class="lineno">   40 </span>  -- progress should be visible without pinging the human.
+<span class="lineno">   41 </span>  --
+<span class="lineno">   42 </span>  -- 'Nothing' means the platform cannot send silently, or the send failed; the
+<span class="lineno">   43 </span>  -- loop then falls back to 'ccSendWithId' (which notifies) so progress is
+<span class="lineno">   44 </span>  -- never lost. Default: 'ccSendWithId' — i.e. a channel that cannot send
+<span class="lineno">   45 </span>  -- silently keeps today's behaviour exactly.
+<span class="lineno">   46 </span>  --
+<span class="lineno">   47 </span>  -- Deliberately NOT used for @ASK_HUMAN@ (or any message that must reach the
+<span class="lineno">   48 </span>  -- human): those always use the notifying path.
+<span class="lineno">   49 </span>  ccSendWithIdSilently :: c -&gt; Text -&gt; IO (Maybe ChatMessageId)
+<span class="lineno">   50 </span>  <span class="decl"><span class="nottickedoff">ccSendWithIdSilently c t = ccSendWithId c t</span></span>
+<span class="lineno">   51 </span>
+<span class="lineno">   52 </span>  ccLabel :: c -&gt; Text
+<span class="lineno">   53 </span>
+<span class="lineno">   54 </span>  ccSupportsStreaming :: c -&gt; Bool
+<span class="lineno">   55 </span>  <span class="decl"><span class="istickedoff">ccSupportsStreaming _ = True</span></span>
+<span class="lineno">   56 </span>
+<span class="lineno">   57 </span>  ccProgressStyle :: c -&gt; ProgressStyle
+<span class="lineno">   58 </span>  <span class="decl"><span class="istickedoff">ccProgressStyle _ = PsSeparateMessages</span></span>
+<span class="lineno">   59 </span>
+<span class="lineno">   60 </span>  ccChunkLimit :: c -&gt; Maybe Int
+<span class="lineno">   61 </span>  <span class="decl"><span class="nottickedoff">ccChunkLimit _ = Nothing</span></span>
+<span class="lineno">   62 </span>
+<span class="lineno">   63 </span>  ccChunkUnit :: c -&gt; ChunkUnit
+<span class="lineno">   64 </span>  <span class="decl"><span class="nottickedoff">ccChunkUnit _ = ChunkUtf8Bytes</span></span>
+<span class="lineno">   65 </span>
+<span class="lineno">   66 </span>  ccEditIntervalMs :: c -&gt; Int
+<span class="lineno">   67 </span>  <span class="decl"><span class="istickedoff">ccEditIntervalMs _ = 1500</span></span>
+<span class="lineno">   68 </span>
+<span class="lineno">   69 </span>  ccSendWithOptions
+<span class="lineno">   70 </span>    :: c -&gt; Text -&gt; [QuestionOption] -&gt; Text -&gt; IO (Maybe ChatMessageId)
+<span class="lineno">   71 </span>  <span class="decl"><span class="nottickedoff">ccSendWithOptions _ _ _ _ = pure Nothing</span></span>
+<span class="lineno">   72 </span>
+<span class="lineno">   73 </span>  ccAnswerCallback :: c -&gt; Text -&gt; IO ()
+<span class="lineno">   74 </span>  <span class="decl"><span class="nottickedoff">ccAnswerCallback _ _ = pure ()</span></span>
+<span class="lineno">   75 </span>
+<span class="lineno">   76 </span>  ccEditReplyMarkup :: c -&gt; ChatMessageId -&gt; IO ()
+<span class="lineno">   77 </span>  <span class="decl"><span class="nottickedoff">ccEditReplyMarkup _ _ = pure ()</span></span>
+<span class="lineno">   78 </span>
+<span class="lineno">   79 </span>  ccLastChatId :: c -&gt; IO (Maybe Text)
+<span class="lineno">   80 </span>  <span class="decl"><span class="nottickedoff">ccLastChatId _ = pure Nothing</span></span>
+<span class="lineno">   81 </span>
+<span class="lineno">   82 </span>  ccPlatformName :: c -&gt; Text
+<span class="lineno">   83 </span>  <span class="decl"><span class="istickedoff">ccPlatformName = ccLabel</span></span>
+<span class="lineno">   84 </span>
+<span class="lineno">   85 </span>  ccSendTo :: c -&gt; Text -&gt; Text -&gt; IO ()
+<span class="lineno">   86 </span>  <span class="decl"><span class="nottickedoff">ccSendTo c _ = ccSend c</span></span>
+<span class="lineno">   87 </span>
+<span class="lineno">   88 </span>  ccFetchAttachment
+<span class="lineno">   89 </span>    :: c -&gt; Text -&gt; ReceivedAttachment -&gt; IO (Either Text ByteString)
+<span class="lineno">   90 </span>  <span class="decl"><span class="nottickedoff">ccFetchAttachment _ _ _ = pure (Left &quot;attachments are not supported on this channel&quot;)</span></span>
+
+</pre>
+</body>
+</html>

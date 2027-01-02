@@ -1,0 +1,689 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>{-# LANGUAGE GADTs #-}
+<span class="lineno">    3 </span>{-# LANGUAGE PatternSynonyms #-}
+<span class="lineno">    4 </span>module Seal.Config.File
+<span class="lineno">    5 </span>  ( RuntimeConfig (..)
+<span class="lineno">    6 </span>  , ProviderConfig (..)
+<span class="lineno">    7 </span>  , RetrievalConfig (..)
+<span class="lineno">    8 </span>  , DelegationFileConfig (..)
+<span class="lineno">    9 </span>  , WebConfig (..)
+<span class="lineno">   10 </span>  , EmbeddingConfig (..)
+<span class="lineno">   11 </span>  , WorkdirConfig (..)
+<span class="lineno">   12 </span>  , SkillsConfig (..)
+<span class="lineno">   13 </span>  , AgentConfig (..)
+<span class="lineno">   14 </span>  , StreamTimeoutFileConfig (..)
+<span class="lineno">   15 </span>  , ToolTimeoutFileConfig (..)
+<span class="lineno">   16 </span>  , AttachmentsFileConfig (..)
+<span class="lineno">   17 </span>  , emptyAttachmentsFileConfig
+<span class="lineno">   18 </span>  , ContextFileConfig (..)
+<span class="lineno">   19 </span>  , CompactionFileConfig (..)
+<span class="lineno">   20 </span>  , vccCompactionConfig
+<span class="lineno">   21 </span>  , vccCompactionEnabled
+<span class="lineno">   22 </span>  , defaultWarnAtPercent
+<span class="lineno">   23 </span>  , warnAtPercentBounds
+<span class="lineno">   24 </span>  , resolveContextThreshold
+<span class="lineno">   25 </span>  , contextSectionMalformed
+<span class="lineno">   26 </span>  , LimitBounds (..)
+<span class="lineno">   27 </span>  , unsentMbBounds
+<span class="lineno">   28 </span>  , fileMbBounds
+<span class="lineno">   29 </span>  , filesPerMessageBounds
+<span class="lineno">   30 </span>  , resolveAttachmentLimits
+<span class="lineno">   31 </span>  , defaultRuntimeConfig
+<span class="lineno">   32 </span>  , defaultRetrievalMaxScanBytes
+<span class="lineno">   33 </span>  , defaultMaxTurns
+<span class="lineno">   34 </span>  , defaultMaxModelRetries
+<span class="lineno">   35 </span>  , defaultModelRetryBaseDelayMs
+<span class="lineno">   36 </span>  , emptyProviderConfig
+<span class="lineno">   37 </span>  , runtimeConfigCodec
+<span class="lineno">   38 </span>  , loadRuntimeConfig
+<span class="lineno">   39 </span>  , providerBaseUrl
+<span class="lineno">   40 </span>  , providerDefaultModel
+<span class="lineno">   41 </span>  , providerModels
+<span class="lineno">   42 </span>  , retrievalMaxScanBytes
+<span class="lineno">   43 </span>  , maxTurnsConfig
+<span class="lineno">   44 </span>  , onDemandSchemas
+<span class="lineno">   45 </span>  , defaultAutoloadSkill
+<span class="lineno">   46 </span>  , resolvedAutoloadSkill
+<span class="lineno">   47 </span>  , resolvedAvailableSkills
+<span class="lineno">   48 </span>  , resolvedAvailableAgents
+<span class="lineno">   49 </span>  , saveRuntimeConfig
+<span class="lineno">   50 </span>  , updateRuntimeConfig
+<span class="lineno">   51 </span>  , upsertProvider
+<span class="lineno">   52 </span>  , deleteProvider
+<span class="lineno">   53 </span>  , migrateLegacyChannels
+<span class="lineno">   54 </span>  , upsertChannel
+<span class="lineno">   55 </span>  , deleteChannel
+<span class="lineno">   56 </span>  , toolTimeoutConfig
+<span class="lineno">   57 </span>  , toolTimeoutConfigCodec
+<span class="lineno">   58 </span>  , outputTransform
+<span class="lineno">   59 </span>  , streamTimeoutConfig
+<span class="lineno">   60 </span>  , streamTimeoutConfigCodec
+<span class="lineno">   61 </span>  ) where
+<span class="lineno">   62 </span>
+<span class="lineno">   63 </span>import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+<span class="lineno">   64 </span>import Data.List.NonEmpty qualified as NonEmpty
+<span class="lineno">   65 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   66 </span>import Data.HashMap.Strict qualified as HashMap
+<span class="lineno">   67 </span>import Data.Map.Strict (Map)
+<span class="lineno">   68 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   69 </span>import Data.Text (Text)
+<span class="lineno">   70 </span>import Data.Text qualified as T
+<span class="lineno">   71 </span>import Data.Text.IO qualified as TIO
+<span class="lineno">   72 </span>import System.Directory (doesFileExist, renameFile)
+<span class="lineno">   73 </span>import System.IO.Unsafe (unsafePerformIO)
+<span class="lineno">   74 </span>import Validation (Validation (..))
+<span class="lineno">   75 </span>
+<span class="lineno">   76 </span>import Toml ((.=))
+<span class="lineno">   77 </span>import Toml qualified
+<span class="lineno">   78 </span>import Toml.Type.Key (pattern (:||))
+<span class="lineno">   79 </span>
+<span class="lineno">   80 </span>import Seal.Attachment
+<span class="lineno">   81 </span>  ( AttachmentLimits (..), maxAttachmentBytes, maxAttachmentsPerMessage, maxUnsentBytesPerSession )
+<span class="lineno">   82 </span>import Seal.Signal.Config (SignalConfig (..), signalConfigCodec)
+<span class="lineno">   83 </span>import Seal.Telegram.Config (TelegramConfig (..), telegramConfigCodec)
+<span class="lineno">   84 </span>import Seal.Channels.Config (ChannelId (..), ChannelConfig (..), channelConfigCodec, keyChannelIdBiMap, fromSignalConfig, fromTelegramConfig)
+<span class="lineno">   85 </span>import Seal.Core.AllowList (AllowList (..))
+<span class="lineno">   86 </span>import Seal.Core.ChannelKind (ChannelKind (..))
+<span class="lineno">   87 </span>import Seal.Gateway.Config (loadLegacyGatewayTable)
+<span class="lineno">   88 </span>import Seal.Tools.Timeout
+<span class="lineno">   89 </span>  ( ToolTimeoutConfig (..), defaultToolTimeoutConfig )
+<span class="lineno">   90 </span>import Seal.Tools.OutputTransform
+<span class="lineno">   91 </span>  ( TransformConfig (..), defaultTransform, transformConfigCodec
+<span class="lineno">   92 </span>  , preprocessToolOutputToml, restoreToolOutputToml )
+<span class="lineno">   93 </span>
+<span class="lineno">   94 </span>import Seal.Agent.StreamTimeout
+<span class="lineno">   95 </span>  ( StreamTimeoutConfig (..), defaultStreamTimeoutConfig )
+<span class="lineno">   96 </span>import Seal.Agent.VccCompaction (VccConfig (..), defaultVccConfig)
+<span class="lineno">   97 </span>
+<span class="lineno">   98 </span>data RuntimeConfig = RuntimeConfig
+<span class="lineno">   99 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">rcDefaultProvider</span></span></span> :: Maybe Text
+<span class="lineno">  100 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcDefaultModel</span></span></span> :: Maybe Text
+<span class="lineno">  101 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcDefaultAgent</span></span></span> :: Maybe Text
+<span class="lineno">  102 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcProviders</span></span></span> :: Map Text ProviderConfig
+<span class="lineno">  103 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcRetrieval</span></span></span> :: Maybe RetrievalConfig
+<span class="lineno">  104 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcSignal</span></span></span> :: Maybe SignalConfig
+<span class="lineno">  105 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcTelegram</span></span></span> :: Maybe TelegramConfig
+<span class="lineno">  106 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcDebugSessionTranscript</span></span></span> :: Maybe Bool
+<span class="lineno">  107 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcDebugModelResponses</span></span></span> :: Maybe Bool
+<span class="lineno">  108 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcMaxModelRetries</span></span></span> :: Maybe Int
+<span class="lineno">  109 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcRetryBaseDelayMs</span></span></span> :: Maybe Int
+<span class="lineno">  110 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcOnDemandSchemas</span></span></span> :: Maybe Bool
+<span class="lineno">  111 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcDelegation</span></span></span> :: Maybe DelegationFileConfig
+<span class="lineno">  112 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcWeb</span></span></span> :: Maybe WebConfig
+<span class="lineno">  113 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcWorkdir</span></span></span> :: Maybe WorkdirConfig
+<span class="lineno">  114 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcSkills</span></span></span> :: Maybe SkillsConfig
+<span class="lineno">  115 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcAgent</span></span></span> :: Maybe AgentConfig
+<span class="lineno">  116 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcMaxTurns</span></span></span> :: Maybe Int
+<span class="lineno">  117 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcToolOutput</span></span></span> :: Maybe TransformConfig
+<span class="lineno">  118 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcToolTimeout</span></span></span> :: Maybe ToolTimeoutFileConfig
+<span class="lineno">  119 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcStreamTimeout</span></span></span> :: Maybe StreamTimeoutFileConfig
+<span class="lineno">  120 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcEmbedding</span></span></span> :: Maybe EmbeddingConfig
+<span class="lineno">  121 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcChannels</span></span></span> :: Map ChannelId ChannelConfig
+<span class="lineno">  122 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcAttachments</span></span></span> :: Maybe AttachmentsFileConfig
+<span class="lineno">  123 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcContext</span></span></span> :: Maybe ContextFileConfig
+<span class="lineno">  124 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">rcCompaction</span></span></span> :: Maybe CompactionFileConfig
+<span class="lineno">  125 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  126 </span>
+<span class="lineno">  127 </span>data CompactionFileConfig = CompactionFileConfig
+<span class="lineno">  128 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">cpfVcc</span></span></span> :: Maybe Bool
+<span class="lineno">  129 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cpfKeepUserTurns</span></span></span> :: Maybe Int
+<span class="lineno">  130 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cpfSmartKeepTail</span></span></span> :: Maybe Bool
+<span class="lineno">  131 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cpfTrackCommands</span></span></span> :: Maybe [Text]
+<span class="lineno">  132 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  133 </span>
+<span class="lineno">  134 </span>data AttachmentsFileConfig = AttachmentsFileConfig
+<span class="lineno">  135 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">afcMaxUnsentMbPerSession</span></span></span> :: Maybe Int
+<span class="lineno">  136 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">afcMaxFileMb</span></span></span> :: Maybe Int
+<span class="lineno">  137 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">afcMaxFilesPerMessage</span></span></span> :: Maybe Int
+<span class="lineno">  138 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  139 </span>
+<span class="lineno">  140 </span>emptyAttachmentsFileConfig :: AttachmentsFileConfig
+<span class="lineno">  141 </span><span class="decl"><span class="istickedoff">emptyAttachmentsFileConfig = AttachmentsFileConfig</span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">{ afcMaxUnsentMbPerSession = Nothing</span>
+<span class="lineno">  143 </span><span class="spaces">  </span><span class="istickedoff">, afcMaxFileMb = Nothing</span>
+<span class="lineno">  144 </span><span class="spaces">  </span><span class="istickedoff">, afcMaxFilesPerMessage = Nothing</span>
+<span class="lineno">  145 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  146 </span>
+<span class="lineno">  147 </span>data ContextFileConfig = ContextFileConfig
+<span class="lineno">  148 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">cfcWarnAtPercent</span></span></span> :: Maybe Int
+<span class="lineno">  149 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cfcMalformed</span></span></span> :: Bool
+<span class="lineno">  150 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  151 </span>
+<span class="lineno">  152 </span>defaultWarnAtPercent :: Int
+<span class="lineno">  153 </span><span class="decl"><span class="istickedoff">defaultWarnAtPercent = 80</span></span>
+<span class="lineno">  154 </span>
+<span class="lineno">  155 </span>warnAtPercentBounds :: LimitBounds
+<span class="lineno">  156 </span><span class="decl"><span class="istickedoff">warnAtPercentBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 100 }</span></span>
+<span class="lineno">  157 </span>
+<span class="lineno">  158 </span>data LimitBounds = LimitBounds
+<span class="lineno">  159 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_limitBounds_min</span></span></span> :: !Int
+<span class="lineno">  160 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_limitBounds_max</span></span></span> :: !Int
+<span class="lineno">  161 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  162 </span>
+<span class="lineno">  163 </span>unsentMbBounds :: LimitBounds
+<span class="lineno">  164 </span><span class="decl"><span class="istickedoff">unsentMbBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 2048 }</span></span>
+<span class="lineno">  165 </span>
+<span class="lineno">  166 </span>fileMbBounds :: LimitBounds
+<span class="lineno">  167 </span><span class="decl"><span class="istickedoff">fileMbBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 200 }</span></span>
+<span class="lineno">  168 </span>
+<span class="lineno">  169 </span>filesPerMessageBounds :: LimitBounds
+<span class="lineno">  170 </span><span class="decl"><span class="istickedoff">filesPerMessageBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 50 }</span></span>
+<span class="lineno">  171 </span>
+<span class="lineno">  172 </span>resolveAttachmentLimits :: RuntimeConfig -&gt; (AttachmentLimits, [Text])
+<span class="lineno">  173 </span><span class="decl"><span class="istickedoff">resolveAttachmentLimits cfg =</span>
+<span class="lineno">  174 </span><span class="spaces">  </span><span class="istickedoff">( AttachmentLimits</span>
+<span class="lineno">  175 </span><span class="spaces">      </span><span class="istickedoff">{ _attachmentLimits_maxFileBytes = mb fileMb</span>
+<span class="lineno">  176 </span><span class="spaces">      </span><span class="istickedoff">, _attachmentLimits_maxFilesPerMessage = files</span>
+<span class="lineno">  177 </span><span class="spaces">      </span><span class="istickedoff">, _attachmentLimits_maxUnsentBytesPerSession = mb unsentMb</span>
+<span class="lineno">  178 </span><span class="spaces">      </span><span class="istickedoff">}</span>
+<span class="lineno">  179 </span><span class="spaces">  </span><span class="istickedoff">, concat [fileWarn, filesWarn, unsentWarn] )</span>
+<span class="lineno">  180 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  181 </span><span class="spaces">    </span><span class="istickedoff">sec = fromMaybe emptyAttachmentsFileConfig (rcAttachments cfg)</span>
+<span class="lineno">  182 </span><span class="spaces">    </span><span class="istickedoff">mb n = n * 1024 * 1024</span>
+<span class="lineno">  183 </span><span class="spaces">    </span><span class="istickedoff">pick key bounds dflt = \case</span>
+<span class="lineno">  184 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; (dflt, [])</span>
+<span class="lineno">  185 </span><span class="spaces">      </span><span class="istickedoff">Just n</span>
+<span class="lineno">  186 </span><span class="spaces">        </span><span class="istickedoff">| n &gt;= _limitBounds_min bounds &amp;&amp; n &lt;= _limitBounds_max bounds -&gt; (n, [])</span>
+<span class="lineno">  187 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt;</span>
+<span class="lineno">  188 </span><span class="spaces">            </span><span class="istickedoff">( dflt</span>
+<span class="lineno">  189 </span><span class="spaces">            </span><span class="istickedoff">, [ <span class="nottickedoff">&quot;[attachments] &quot; &lt;&gt; key &lt;&gt; &quot; = &quot; &lt;&gt; T.pack (show n) &lt;&gt; &quot; is outside &quot;</span></span>
+<span class="lineno">  190 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; T.pack (show (_limitBounds_min bounds)) &lt;&gt; &quot;..&quot; &lt;&gt; T.pack (show (_limitBounds_max bounds))</span></span>
+<span class="lineno">  191 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;; using the default &quot; &lt;&gt; T.pack (show dflt)</span> ] )</span>
+<span class="lineno">  192 </span><span class="spaces">    </span><span class="istickedoff">(fileMb, fileWarn) = pick <span class="nottickedoff">&quot;max_file_mb&quot;</span> fileMbBounds (maxAttachmentBytes `div` (1024 * 1024)) (afcMaxFileMb sec)</span>
+<span class="lineno">  193 </span><span class="spaces">    </span><span class="istickedoff">(files, filesWarn) = pick <span class="nottickedoff">&quot;max_files_per_message&quot;</span> filesPerMessageBounds maxAttachmentsPerMessage (afcMaxFilesPerMessage sec)</span>
+<span class="lineno">  194 </span><span class="spaces">    </span><span class="istickedoff">(unsentMb, unsentWarn) = pick <span class="nottickedoff">&quot;max_unsent_mb_per_session&quot;</span> unsentMbBounds (maxUnsentBytesPerSession `div` (1024 * 1024)) (afcMaxUnsentMbPerSession sec)</span></span>
+<span class="lineno">  195 </span>
+<span class="lineno">  196 </span>resolveContextThreshold :: RuntimeConfig -&gt; (Int, [Text])
+<span class="lineno">  197 </span><span class="decl"><span class="istickedoff">resolveContextThreshold cfg =</span>
+<span class="lineno">  198 </span><span class="spaces">  </span><span class="istickedoff">case cfcWarnAtPercent sec of</span>
+<span class="lineno">  199 </span><span class="spaces">    </span><span class="istickedoff">_ | cfcMalformed sec -&gt;</span>
+<span class="lineno">  200 </span><span class="spaces">          </span><span class="istickedoff">( defaultWarnAtPercent</span>
+<span class="lineno">  201 </span><span class="spaces">          </span><span class="istickedoff">, [ &quot;[context] warn_at_percent is not a whole number; using the default &quot;</span>
+<span class="lineno">  202 </span><span class="spaces">              </span><span class="istickedoff">&lt;&gt; T.pack (show defaultWarnAtPercent) ] )</span>
+<span class="lineno">  203 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; (defaultWarnAtPercent, [])</span>
+<span class="lineno">  204 </span><span class="spaces">    </span><span class="istickedoff">Just n</span>
+<span class="lineno">  205 </span><span class="spaces">      </span><span class="istickedoff">| n &gt;= _limitBounds_min warnAtPercentBounds</span>
+<span class="lineno">  206 </span><span class="spaces">      </span><span class="istickedoff">, n &lt;= _limitBounds_max warnAtPercentBounds -&gt; (n, [])</span>
+<span class="lineno">  207 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt;</span>
+<span class="lineno">  208 </span><span class="spaces">          </span><span class="istickedoff">( defaultWarnAtPercent</span>
+<span class="lineno">  209 </span><span class="spaces">          </span><span class="istickedoff">, [ &quot;[context] warn_at_percent = &quot; &lt;&gt; T.pack (show n) &lt;&gt; &quot; is outside &quot;</span>
+<span class="lineno">  210 </span><span class="spaces">              </span><span class="istickedoff">&lt;&gt; T.pack (show (_limitBounds_min warnAtPercentBounds)) &lt;&gt; &quot;..&quot;</span>
+<span class="lineno">  211 </span><span class="spaces">              </span><span class="istickedoff">&lt;&gt; T.pack (show (_limitBounds_max warnAtPercentBounds))</span>
+<span class="lineno">  212 </span><span class="spaces">              </span><span class="istickedoff">&lt;&gt; &quot;; using the default &quot; &lt;&gt; T.pack (show defaultWarnAtPercent) ] )</span>
+<span class="lineno">  213 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  214 </span><span class="spaces">    </span><span class="istickedoff">sec = fromMaybe (ContextFileConfig Nothing False) (rcContext cfg)</span></span>
+<span class="lineno">  215 </span>
+<span class="lineno">  216 </span>contextSectionMalformed :: Toml.TOML -&gt; Bool
+<span class="lineno">  217 </span><span class="decl"><span class="istickedoff">contextSectionMalformed toml</span>
+<span class="lineno">  218 </span><span class="spaces">  </span><span class="istickedoff">| not present = False</span>
+<span class="lineno">  219 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>   = not (all isWhole values) || subTable</span>
+<span class="lineno">  220 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  221 </span><span class="spaces">    </span><span class="istickedoff">isWhole (Toml.AnyValue v) = case v of</span>
+<span class="lineno">  222 </span><span class="spaces">      </span><span class="istickedoff">Toml.Integer _ -&gt; True</span>
+<span class="lineno">  223 </span><span class="spaces">      </span><span class="istickedoff">_              -&gt; False</span>
+<span class="lineno">  224 </span><span class="spaces">    </span><span class="istickedoff">pieces key = map Toml.unPiece (NonEmpty.toList (Toml.unKey key))</span>
+<span class="lineno">  225 </span><span class="spaces">    </span><span class="istickedoff">dotted   = [ pv | (key, pv) &lt;- HashMap.toList (Toml.tomlPairs toml)</span>
+<span class="lineno">  226 </span><span class="spaces">                    </span><span class="istickedoff">, pieces key == [&quot;context&quot;, &quot;warn_at_percent&quot;] ]</span>
+<span class="lineno">  227 </span><span class="spaces">    </span><span class="istickedoff">inTable  = [ pv | (piece, node) &lt;- HashMap.toList (Toml.tomlTables toml)</span>
+<span class="lineno">  228 </span><span class="spaces">                    </span><span class="istickedoff">, Toml.unPiece piece == &quot;context&quot;</span>
+<span class="lineno">  229 </span><span class="spaces">                    </span><span class="istickedoff">, Toml.Leaf _ value &lt;- [node]</span>
+<span class="lineno">  230 </span><span class="spaces">                    </span><span class="istickedoff">, (key, pv) &lt;- HashMap.toList (Toml.tomlPairs value)</span>
+<span class="lineno">  231 </span><span class="spaces">                    </span><span class="istickedoff">, pieces key == [&quot;warn_at_percent&quot;] ]</span>
+<span class="lineno">  232 </span><span class="spaces">    </span><span class="istickedoff">subTable = not (null [ <span class="nottickedoff">()</span> | (piece, Toml.Leaf prefix _) &lt;- HashMap.toList (Toml.tomlTables toml)</span>
+<span class="lineno">  233 </span><span class="spaces">                              </span><span class="istickedoff">, Toml.unPiece piece == &quot;context&quot;</span>
+<span class="lineno">  234 </span><span class="spaces">                              </span><span class="istickedoff">, pieces prefix == [&quot;context&quot;, &quot;warn_at_percent&quot;] ])</span>
+<span class="lineno">  235 </span><span class="spaces">    </span><span class="istickedoff">values  = dotted &lt;&gt; inTable</span>
+<span class="lineno">  236 </span><span class="spaces">    </span><span class="istickedoff">present = not (null values) || subTable</span></span>
+<span class="lineno">  237 </span>
+<span class="lineno">  238 </span>data ProviderConfig = ProviderConfig
+<span class="lineno">  239 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">pcDefaultModel</span></span></span> :: Maybe Text
+<span class="lineno">  240 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pcBaseUrl</span></span></span>      :: Maybe Text
+<span class="lineno">  241 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pcModels</span></span></span>       :: Maybe [Text]
+<span class="lineno">  242 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pcProviderType</span></span></span> :: Maybe Text
+<span class="lineno">  243 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  244 </span>
+<span class="lineno">  245 </span>newtype RetrievalConfig = RetrievalConfig
+<span class="lineno">  246 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">rcMaxScanBytes</span></span></span> :: Maybe Int
+<span class="lineno">  247 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  248 </span>
+<span class="lineno">  249 </span>data DelegationFileConfig = DelegationFileConfig
+<span class="lineno">  250 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">dfcMaxConcurrentChildren</span></span></span> :: Maybe Int
+<span class="lineno">  251 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dfcChildTimeoutSeconds</span></span></span>  :: Maybe Double
+<span class="lineno">  252 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dfcMaxSpawnDepth</span></span></span>         :: Maybe Int
+<span class="lineno">  253 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dfcOrchestratorEnabled</span></span></span>   :: Maybe Bool
+<span class="lineno">  254 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dfcProvider</span></span></span>              :: Maybe Text
+<span class="lineno">  255 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dfcModel</span></span></span>                 :: Maybe Text
+<span class="lineno">  256 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dfcBaseUrl</span></span></span>               :: Maybe Text
+<span class="lineno">  257 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dfcApiKey</span></span></span>                :: Maybe Text
+<span class="lineno">  258 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dfcApiMode</span></span></span>               :: Maybe Text
+<span class="lineno">  259 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dfcSubagentAutoApprove</span></span></span>   :: Maybe Bool
+<span class="lineno">  260 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  261 </span>
+<span class="lineno">  262 </span>data ToolTimeoutFileConfig = ToolTimeoutFileConfig
+<span class="lineno">  263 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">ttfcDefaultSeconds</span></span></span>  :: Maybe Int
+<span class="lineno">  264 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ttfcMaxSeconds</span></span></span>      :: Maybe Int
+<span class="lineno">  265 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ttfcRetryMax</span></span></span>        :: Maybe Int
+<span class="lineno">  266 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ttfcRetryBaseMicros</span></span></span> :: Maybe Int
+<span class="lineno">  267 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ttfcRetryFactor</span></span></span>     :: Maybe Double
+<span class="lineno">  268 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ttfcKillGraceMicros</span></span></span> :: Maybe Int
+<span class="lineno">  269 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ttfcMaxOutputBytes</span></span></span>  :: Maybe Int
+<span class="lineno">  270 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ttfcAbortPollMicros</span></span></span> :: Maybe Int
+<span class="lineno">  271 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  272 </span>
+<span class="lineno">  273 </span>data StreamTimeoutFileConfig = StreamTimeoutFileConfig
+<span class="lineno">  274 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">stfcIdleSeconds</span></span></span>  :: Maybe Int
+<span class="lineno">  275 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">stfcTotalSeconds</span></span></span> :: Maybe Int
+<span class="lineno">  276 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  277 </span>
+<span class="lineno">  278 </span>data EmbeddingConfig = EmbeddingConfig
+<span class="lineno">  279 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">ecBackend</span></span></span>    :: Maybe Text
+<span class="lineno">  280 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ecBinaryPath</span></span></span> :: Maybe Text
+<span class="lineno">  281 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ecIndexPath</span></span></span>  :: Maybe Text
+<span class="lineno">  282 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  283 </span>
+<span class="lineno">  284 </span>emptyProviderConfig :: ProviderConfig
+<span class="lineno">  285 </span><span class="decl"><span class="istickedoff">emptyProviderConfig = ProviderConfig Nothing Nothing Nothing Nothing</span></span>
+<span class="lineno">  286 </span>
+<span class="lineno">  287 </span>data WebConfig = WebConfig
+<span class="lineno">  288 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">wcSearchEndpoint</span></span></span>  :: Maybe Text
+<span class="lineno">  289 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">wcSearchAllowList</span></span></span> :: Maybe [Text]
+<span class="lineno">  290 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">wcFetchAllowList</span></span></span>  :: Maybe [Text]
+<span class="lineno">  291 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">wcMaxFetchBytes</span></span></span>   :: Maybe Int
+<span class="lineno">  292 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">wcSearchProvider</span></span></span> :: Maybe Text
+<span class="lineno">  293 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">wcSearchMaxResults</span></span></span> :: Maybe Int
+<span class="lineno">  294 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">wcSearXngUrl</span></span></span>     :: Maybe Text
+<span class="lineno">  295 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">wcSearchAuthKey</span></span></span>  :: Maybe Text
+<span class="lineno">  296 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  297 </span>
+<span class="lineno">  298 </span>defaultRuntimeConfig :: RuntimeConfig
+<span class="lineno">  299 </span><span class="decl"><span class="istickedoff">defaultRuntimeConfig = RuntimeConfig</span>
+<span class="lineno">  300 </span><span class="spaces">  </span><span class="istickedoff">{ rcDefaultProvider = Nothing</span>
+<span class="lineno">  301 </span><span class="spaces">  </span><span class="istickedoff">, rcDefaultModel    = Nothing</span>
+<span class="lineno">  302 </span><span class="spaces">  </span><span class="istickedoff">, rcDefaultAgent    = Nothing</span>
+<span class="lineno">  303 </span><span class="spaces">  </span><span class="istickedoff">, rcProviders       = Map.empty</span>
+<span class="lineno">  304 </span><span class="spaces">  </span><span class="istickedoff">, rcRetrieval       = Nothing</span>
+<span class="lineno">  305 </span><span class="spaces">  </span><span class="istickedoff">, rcSignal          = Nothing</span>
+<span class="lineno">  306 </span><span class="spaces">  </span><span class="istickedoff">, rcTelegram        = Nothing</span>
+<span class="lineno">  307 </span><span class="spaces">  </span><span class="istickedoff">, rcDebugSessionTranscript = Nothing</span>
+<span class="lineno">  308 </span><span class="spaces">  </span><span class="istickedoff">, rcDebugModelResponses = Nothing</span>
+<span class="lineno">  309 </span><span class="spaces">  </span><span class="istickedoff">, rcMaxModelRetries = Nothing</span>
+<span class="lineno">  310 </span><span class="spaces">  </span><span class="istickedoff">, rcRetryBaseDelayMs = Nothing</span>
+<span class="lineno">  311 </span><span class="spaces">  </span><span class="istickedoff">, rcOnDemandSchemas = Nothing</span>
+<span class="lineno">  312 </span><span class="spaces">  </span><span class="istickedoff">, rcDelegation      = Nothing</span>
+<span class="lineno">  313 </span><span class="spaces">  </span><span class="istickedoff">, rcWeb             = Nothing</span>
+<span class="lineno">  314 </span><span class="spaces">  </span><span class="istickedoff">, rcWorkdir          = Nothing</span>
+<span class="lineno">  315 </span><span class="spaces">  </span><span class="istickedoff">, rcSkills           = Nothing</span>
+<span class="lineno">  316 </span><span class="spaces">  </span><span class="istickedoff">, rcAgent            = Nothing</span>
+<span class="lineno">  317 </span><span class="spaces">  </span><span class="istickedoff">, rcMaxTurns         = Nothing</span>
+<span class="lineno">  318 </span><span class="spaces">  </span><span class="istickedoff">, rcToolOutput       = Nothing</span>
+<span class="lineno">  319 </span><span class="spaces">  </span><span class="istickedoff">, rcToolTimeout      = Nothing</span>
+<span class="lineno">  320 </span><span class="spaces">  </span><span class="istickedoff">, rcStreamTimeout    = Nothing</span>
+<span class="lineno">  321 </span><span class="spaces">  </span><span class="istickedoff">, rcEmbedding        = Nothing</span>
+<span class="lineno">  322 </span><span class="spaces">  </span><span class="istickedoff">, rcChannels         = Map.empty</span>
+<span class="lineno">  323 </span><span class="spaces">  </span><span class="istickedoff">, rcAttachments      = Nothing</span>
+<span class="lineno">  324 </span><span class="spaces">  </span><span class="istickedoff">, rcContext          = Nothing</span>
+<span class="lineno">  325 </span><span class="spaces">  </span><span class="istickedoff">, rcCompaction       = Nothing</span>
+<span class="lineno">  326 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  327 </span>
+<span class="lineno">  328 </span>newtype WorkdirConfig = WorkdirConfig
+<span class="lineno">  329 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">wdcCleanupOnExit</span></span></span> :: Maybe Bool
+<span class="lineno">  330 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  331 </span>
+<span class="lineno">  332 </span>data SkillsConfig = SkillsConfig
+<span class="lineno">  333 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">scAutoload</span></span></span> :: Maybe Text
+<span class="lineno">  334 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">scAvailableSkills</span></span></span> :: Maybe Bool
+<span class="lineno">  335 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  336 </span>
+<span class="lineno">  337 </span>newtype AgentConfig = AgentConfig
+<span class="lineno">  338 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">acAvailableAgents</span></span></span> :: Maybe Bool
+<span class="lineno">  339 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  340 </span>
+<span class="lineno">  341 </span>defaultRetrievalMaxScanBytes :: Int
+<span class="lineno">  342 </span><span class="decl"><span class="istickedoff">defaultRetrievalMaxScanBytes = 131072</span></span>
+<span class="lineno">  343 </span>
+<span class="lineno">  344 </span>defaultMaxModelRetries :: Int
+<span class="lineno">  345 </span><span class="decl"><span class="istickedoff">defaultMaxModelRetries = 3</span></span>
+<span class="lineno">  346 </span>
+<span class="lineno">  347 </span>defaultModelRetryBaseDelayMs :: Int
+<span class="lineno">  348 </span><span class="decl"><span class="istickedoff">defaultModelRetryBaseDelayMs = 1000</span></span>
+<span class="lineno">  349 </span>
+<span class="lineno">  350 </span>defaultMaxTurns :: Int
+<span class="lineno">  351 </span><span class="decl"><span class="istickedoff">defaultMaxTurns = 200</span></span>
+<span class="lineno">  352 </span>
+<span class="lineno">  353 </span>maxTurnsConfig :: RuntimeConfig -&gt; Int
+<span class="lineno">  354 </span><span class="decl"><span class="istickedoff">maxTurnsConfig cfg = case rcMaxTurns cfg of</span>
+<span class="lineno">  355 </span><span class="spaces">  </span><span class="istickedoff">Nothing      -&gt; defaultMaxTurns</span>
+<span class="lineno">  356 </span><span class="spaces">  </span><span class="istickedoff">Just n | n &lt; 1 -&gt; 1</span>
+<span class="lineno">  357 </span><span class="spaces">  </span><span class="istickedoff">Just n       -&gt; n</span></span>
+<span class="lineno">  358 </span>
+<span class="lineno">  359 </span>toolTimeoutConfig :: RuntimeConfig -&gt; ToolTimeoutConfig
+<span class="lineno">  360 </span><span class="decl"><span class="istickedoff">toolTimeoutConfig cfg = case rcToolTimeout cfg of</span>
+<span class="lineno">  361 </span><span class="spaces">  </span><span class="istickedoff">Nothing    -&gt; defaultToolTimeoutConfig</span>
+<span class="lineno">  362 </span><span class="spaces">  </span><span class="istickedoff">Just ttfc  -&gt; ToolTimeoutConfig</span>
+<span class="lineno">  363 </span><span class="spaces">    </span><span class="istickedoff">{ ttcDefaultSeconds  = fromMaybe <span class="nottickedoff">(ttcDefaultSeconds  defaultToolTimeoutConfig)</span> (ttfcDefaultSeconds  ttfc)</span>
+<span class="lineno">  364 </span><span class="spaces">    </span><span class="istickedoff">, ttcMaxSeconds      = fromMaybe <span class="nottickedoff">(ttcMaxSeconds      defaultToolTimeoutConfig)</span> (ttfcMaxSeconds      ttfc)</span>
+<span class="lineno">  365 </span><span class="spaces">    </span><span class="istickedoff">, ttcRetryMax        = fromMaybe <span class="nottickedoff">(ttcRetryMax        defaultToolTimeoutConfig)</span> (ttfcRetryMax        ttfc)</span>
+<span class="lineno">  366 </span><span class="spaces">    </span><span class="istickedoff">, ttcRetryBaseMicros = fromMaybe <span class="nottickedoff">(ttcRetryBaseMicros defaultToolTimeoutConfig)</span> (ttfcRetryBaseMicros ttfc)</span>
+<span class="lineno">  367 </span><span class="spaces">    </span><span class="istickedoff">, ttcRetryFactor     = fromMaybe <span class="nottickedoff">(ttcRetryFactor     defaultToolTimeoutConfig)</span> (ttfcRetryFactor     ttfc)</span>
+<span class="lineno">  368 </span><span class="spaces">    </span><span class="istickedoff">, ttcKillGraceMicros = fromMaybe <span class="nottickedoff">(ttcKillGraceMicros defaultToolTimeoutConfig)</span> (ttfcKillGraceMicros ttfc)</span>
+<span class="lineno">  369 </span><span class="spaces">    </span><span class="istickedoff">, ttcMaxOutputBytes  = fromMaybe <span class="nottickedoff">(ttcMaxOutputBytes  defaultToolTimeoutConfig)</span> (ttfcMaxOutputBytes  ttfc)</span>
+<span class="lineno">  370 </span><span class="spaces">    </span><span class="istickedoff">, ttcAbortPollMicros = fromMaybe <span class="nottickedoff">(ttcAbortPollMicros defaultToolTimeoutConfig)</span> (ttfcAbortPollMicros ttfc)</span>
+<span class="lineno">  371 </span><span class="spaces">    </span><span class="istickedoff">}</span></span>
+<span class="lineno">  372 </span>
+<span class="lineno">  373 </span>outputTransform :: RuntimeConfig -&gt; TransformConfig
+<span class="lineno">  374 </span><span class="decl"><span class="istickedoff">outputTransform cfg = fromMaybe defaultTransform (rcToolOutput cfg)</span></span>
+<span class="lineno">  375 </span>
+<span class="lineno">  376 </span>streamTimeoutConfig :: RuntimeConfig -&gt; StreamTimeoutConfig
+<span class="lineno">  377 </span><span class="decl"><span class="istickedoff">streamTimeoutConfig cfg = case rcStreamTimeout cfg of</span>
+<span class="lineno">  378 </span><span class="spaces">  </span><span class="istickedoff">Nothing   -&gt; defaultStreamTimeoutConfig</span>
+<span class="lineno">  379 </span><span class="spaces">  </span><span class="istickedoff">Just stfc -&gt; StreamTimeoutConfig</span>
+<span class="lineno">  380 </span><span class="spaces">    </span><span class="istickedoff">{ stcIdleSeconds  = fromIntegral (clampMin (fromMaybe <span class="nottickedoff">idleDefault</span>  (stfcIdleSeconds  stfc)))</span>
+<span class="lineno">  381 </span><span class="spaces">    </span><span class="istickedoff">, stcTotalSeconds = fromIntegral (clampMin (fromMaybe totalDefault (stfcTotalSeconds stfc)))</span>
+<span class="lineno">  382 </span><span class="spaces">    </span><span class="istickedoff">}</span>
+<span class="lineno">  383 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  384 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">idleDefault = truncate (stcIdleSeconds  defaultStreamTimeoutConfig) :: Int</span></span>
+<span class="lineno">  385 </span><span class="spaces">    </span><span class="istickedoff">totalDefault = truncate (stcTotalSeconds defaultStreamTimeoutConfig) :: Int</span>
+<span class="lineno">  386 </span><span class="spaces">    </span><span class="istickedoff">clampMin n = max n 1</span></span>
+<span class="lineno">  387 </span>
+<span class="lineno">  388 </span>runtimeConfigCodec :: Toml.TomlCodec RuntimeConfig
+<span class="lineno">  389 </span><span class="decl"><span class="istickedoff">runtimeConfigCodec = RuntimeConfig</span>
+<span class="lineno">  390 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.text &quot;default_provider&quot;) .= rcDefaultProvider</span>
+<span class="lineno">  391 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;default_model&quot;)    .= rcDefaultModel</span>
+<span class="lineno">  392 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;default_agent&quot;)    .= rcDefaultAgent</span>
+<span class="lineno">  393 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.tableMap Toml._KeyText (Toml.table providerConfigCodec) &quot;providers&quot; .= rcProviders</span>
+<span class="lineno">  394 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table retrievalConfigCodec &quot;retrieval&quot;) .= rcRetrieval</span>
+<span class="lineno">  395 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table signalConfigCodec &quot;signal&quot;)       .= rcSignal</span>
+<span class="lineno">  396 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table telegramConfigCodec &quot;telegram&quot;)   .= rcTelegram</span>
+<span class="lineno">  397 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.bool &quot;debug_session_transcript&quot;) .= rcDebugSessionTranscript</span>
+<span class="lineno">  398 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.bool &quot;debug_model_responses&quot;) .= rcDebugModelResponses</span>
+<span class="lineno">  399 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int &quot;max_model_retries&quot;) .= rcMaxModelRetries</span>
+<span class="lineno">  400 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int &quot;model_retry_base_delay_ms&quot;) .= rcRetryBaseDelayMs</span>
+<span class="lineno">  401 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.bool &quot;on_demand_schemas&quot;) .= rcOnDemandSchemas</span>
+<span class="lineno">  402 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table delegationConfigCodec &quot;delegation&quot;) .= rcDelegation</span>
+<span class="lineno">  403 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table webConfigCodec &quot;web&quot;) .= rcWeb</span>
+<span class="lineno">  404 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table workdirConfigCodec &quot;workdir&quot;) .= rcWorkdir</span>
+<span class="lineno">  405 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table skillsConfigCodec &quot;skills&quot;)   .= rcSkills</span>
+<span class="lineno">  406 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table agentConfigCodec &quot;agent&quot;)     .= rcAgent</span>
+<span class="lineno">  407 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int &quot;max_turns&quot;)                    .= rcMaxTurns</span>
+<span class="lineno">  408 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table transformConfigCodec &quot;tool_output&quot;) .= rcToolOutput</span>
+<span class="lineno">  409 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table toolTimeoutConfigCodec &quot;tool_timeout&quot;) .= rcToolTimeout</span>
+<span class="lineno">  410 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table streamTimeoutConfigCodec &quot;stream_timeout&quot;) .= rcStreamTimeout</span>
+<span class="lineno">  411 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table embeddingConfigCodec &quot;embedding&quot;)       .= rcEmbedding</span>
+<span class="lineno">  412 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.tableMap keyChannelIdBiMap (Toml.table channelConfigCodec) &quot;channels&quot; .= rcChannels</span>
+<span class="lineno">  413 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table attachmentsConfigCodec &quot;attachments&quot;) .= rcAttachments</span>
+<span class="lineno">  414 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table contextConfigCodec &quot;context&quot;) .= rcContext</span>
+<span class="lineno">  415 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.table compactionConfigCodec &quot;compaction&quot;) .= rcCompaction</span></span>
+<span class="lineno">  416 </span>
+<span class="lineno">  417 </span>contextConfigCodec :: Toml.TomlCodec ContextFileConfig
+<span class="lineno">  418 </span><span class="decl"><span class="istickedoff">contextConfigCodec = ContextFileConfig</span>
+<span class="lineno">  419 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.int &quot;warn_at_percent&quot;) .= cfcWarnAtPercent</span>
+<span class="lineno">  420 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; pure False</span></span>
+<span class="lineno">  421 </span>
+<span class="lineno">  422 </span>vccCompactionEnabled :: RuntimeConfig -&gt; Bool
+<span class="lineno">  423 </span><span class="decl"><span class="istickedoff">vccCompactionEnabled cfg = fromMaybe False (rcCompaction cfg &gt;&gt;= cpfVcc)</span></span>
+<span class="lineno">  424 </span>
+<span class="lineno">  425 </span>vccCompactionConfig :: RuntimeConfig -&gt; VccConfig
+<span class="lineno">  426 </span><span class="decl"><span class="istickedoff">vccCompactionConfig cfg =</span>
+<span class="lineno">  427 </span><span class="spaces">  </span><span class="istickedoff">let sec = fromMaybe (CompactionFileConfig <span class="nottickedoff">Nothing</span> Nothing Nothing Nothing) (rcCompaction cfg)</span>
+<span class="lineno">  428 </span><span class="spaces">      </span><span class="istickedoff">keep = max 0 (fromMaybe (_vccConfig_keepUserTurns defaultVccConfig) (cpfKeepUserTurns sec))</span>
+<span class="lineno">  429 </span><span class="spaces">  </span><span class="istickedoff">in VccConfig</span>
+<span class="lineno">  430 </span><span class="spaces">       </span><span class="istickedoff">{ _vccConfig_keepUserTurns = keep</span>
+<span class="lineno">  431 </span><span class="spaces">       </span><span class="istickedoff">, _vccConfig_smartKeepTail = fromMaybe (_vccConfig_smartKeepTail defaultVccConfig) (cpfSmartKeepTail sec)</span>
+<span class="lineno">  432 </span><span class="spaces">       </span><span class="istickedoff">, _vccConfig_trackCommands = dedupText (filter (not . T.null) (maybe [] (map T.strip) (cpfTrackCommands sec)))</span>
+<span class="lineno">  433 </span><span class="spaces">       </span><span class="istickedoff">}</span>
+<span class="lineno">  434 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  435 </span><span class="spaces">    </span><span class="istickedoff">dedupText = foldl' (\acc t -&gt; if t `elem` acc then acc else acc &lt;&gt; [t]) []</span></span>
+<span class="lineno">  436 </span>
+<span class="lineno">  437 </span>compactionConfigCodec :: Toml.TomlCodec CompactionFileConfig
+<span class="lineno">  438 </span><span class="decl"><span class="istickedoff">compactionConfigCodec = CompactionFileConfig</span>
+<span class="lineno">  439 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.bool &quot;vcc&quot;) .= cpfVcc</span>
+<span class="lineno">  440 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int &quot;keep_user_turns&quot;) .= cpfKeepUserTurns</span>
+<span class="lineno">  441 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.bool &quot;smart_keep_tail&quot;) .= cpfSmartKeepTail</span>
+<span class="lineno">  442 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (arrayOfText &quot;track_commands&quot;) .= cpfTrackCommands</span></span>
+<span class="lineno">  443 </span>
+<span class="lineno">  444 </span>attachmentsConfigCodec :: Toml.TomlCodec AttachmentsFileConfig
+<span class="lineno">  445 </span><span class="decl"><span class="istickedoff">attachmentsConfigCodec = AttachmentsFileConfig</span>
+<span class="lineno">  446 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.int &quot;max_unsent_mb_per_session&quot;) .= afcMaxUnsentMbPerSession</span>
+<span class="lineno">  447 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int &quot;max_file_mb&quot;) .= afcMaxFileMb</span>
+<span class="lineno">  448 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int &quot;max_files_per_message&quot;) .= afcMaxFilesPerMessage</span></span>
+<span class="lineno">  449 </span>
+<span class="lineno">  450 </span>providerConfigCodec :: Toml.TomlCodec ProviderConfig
+<span class="lineno">  451 </span><span class="decl"><span class="istickedoff">providerConfigCodec = ProviderConfig</span>
+<span class="lineno">  452 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.text &quot;default_model&quot;) .= pcDefaultModel</span>
+<span class="lineno">  453 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;base_url&quot;)      .= pcBaseUrl</span>
+<span class="lineno">  454 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (arrayOfText &quot;models&quot;)      .= pcModels</span>
+<span class="lineno">  455 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;provider_type&quot;) .= pcProviderType</span></span>
+<span class="lineno">  456 </span>
+<span class="lineno">  457 </span>toolTimeoutConfigCodec :: Toml.TomlCodec ToolTimeoutFileConfig
+<span class="lineno">  458 </span><span class="decl"><span class="istickedoff">toolTimeoutConfigCodec = ToolTimeoutFileConfig</span>
+<span class="lineno">  459 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.int    &quot;default_seconds&quot;)   .= ttfcDefaultSeconds</span>
+<span class="lineno">  460 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int    &quot;max_seconds&quot;)       .= ttfcMaxSeconds</span>
+<span class="lineno">  461 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int    &quot;retry_max&quot;)         .= ttfcRetryMax</span>
+<span class="lineno">  462 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int    &quot;retry_base_micros&quot;) .= ttfcRetryBaseMicros</span>
+<span class="lineno">  463 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.double &quot;retry_factor&quot;)      .= ttfcRetryFactor</span>
+<span class="lineno">  464 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int    &quot;kill_grace_micros&quot;) .= ttfcKillGraceMicros</span>
+<span class="lineno">  465 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int    &quot;max_output_bytes&quot;)  .= ttfcMaxOutputBytes</span>
+<span class="lineno">  466 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int    &quot;abort_poll_micros&quot;) .= ttfcAbortPollMicros</span></span>
+<span class="lineno">  467 </span>
+<span class="lineno">  468 </span>streamTimeoutConfigCodec :: Toml.TomlCodec StreamTimeoutFileConfig
+<span class="lineno">  469 </span><span class="decl"><span class="istickedoff">streamTimeoutConfigCodec = StreamTimeoutFileConfig</span>
+<span class="lineno">  470 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.int &quot;idle_seconds&quot;)  .= stfcIdleSeconds</span>
+<span class="lineno">  471 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int &quot;total_seconds&quot;) .= stfcTotalSeconds</span></span>
+<span class="lineno">  472 </span>
+<span class="lineno">  473 </span>retrievalConfigCodec :: Toml.TomlCodec RetrievalConfig
+<span class="lineno">  474 </span><span class="decl"><span class="istickedoff">retrievalConfigCodec = RetrievalConfig</span>
+<span class="lineno">  475 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.int &quot;max_scan_bytes&quot;) .= rcMaxScanBytes</span></span>
+<span class="lineno">  476 </span>
+<span class="lineno">  477 </span>embeddingConfigCodec :: Toml.TomlCodec EmbeddingConfig
+<span class="lineno">  478 </span><span class="decl"><span class="istickedoff">embeddingConfigCodec = <span class="nottickedoff">EmbeddingConfig</span></span>
+<span class="lineno">  479 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.text &quot;backend&quot;)     .= ecBackend</span>
+<span class="lineno">  480 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;binary_path&quot;) .= ecBinaryPath</span>
+<span class="lineno">  481 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;index_path&quot;)  .= ecIndexPath</span></span>
+<span class="lineno">  482 </span>
+<span class="lineno">  483 </span>delegationConfigCodec :: Toml.TomlCodec DelegationFileConfig
+<span class="lineno">  484 </span><span class="decl"><span class="istickedoff">delegationConfigCodec = DelegationFileConfig</span>
+<span class="lineno">  485 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.int    &quot;max_concurrent_children&quot;) .= dfcMaxConcurrentChildren</span>
+<span class="lineno">  486 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.double &quot;child_timeout_seconds&quot;)    .= dfcChildTimeoutSeconds</span>
+<span class="lineno">  487 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int    &quot;max_spawn_depth&quot;)          .= dfcMaxSpawnDepth</span>
+<span class="lineno">  488 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.bool   &quot;orchestrator_enabled&quot;)    .= dfcOrchestratorEnabled</span>
+<span class="lineno">  489 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text   &quot;provider&quot;)                .= dfcProvider</span>
+<span class="lineno">  490 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text   &quot;model&quot;)                   .= dfcModel</span>
+<span class="lineno">  491 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text   &quot;base_url&quot;)                 .= dfcBaseUrl</span>
+<span class="lineno">  492 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text   &quot;api_key&quot;)                  .= dfcApiKey</span>
+<span class="lineno">  493 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text   &quot;api_mode&quot;)                 .= dfcApiMode</span>
+<span class="lineno">  494 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.bool   &quot;subagent_auto_approve&quot;)    .= dfcSubagentAutoApprove</span></span>
+<span class="lineno">  495 </span>
+<span class="lineno">  496 </span>webConfigCodec :: Toml.TomlCodec WebConfig
+<span class="lineno">  497 </span><span class="decl"><span class="istickedoff">webConfigCodec = WebConfig</span>
+<span class="lineno">  498 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.text  &quot;search_endpoint&quot;)   .= wcSearchEndpoint</span>
+<span class="lineno">  499 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (arrayOfText &quot;search_allow_list&quot;) .= wcSearchAllowList</span>
+<span class="lineno">  500 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (arrayOfText &quot;fetch_allow_list&quot;)  .= wcFetchAllowList</span>
+<span class="lineno">  501 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int    &quot;max_fetch_bytes&quot;)   .= wcMaxFetchBytes</span>
+<span class="lineno">  502 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;search_provider&quot;) .= wcSearchProvider</span>
+<span class="lineno">  503 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int  &quot;search_max_results&quot;) .= wcSearchMaxResults</span>
+<span class="lineno">  504 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;searxng_url&quot;) .= wcSearXngUrl</span>
+<span class="lineno">  505 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;search_auth_key&quot;) .= wcSearchAuthKey</span></span>
+<span class="lineno">  506 </span>
+<span class="lineno">  507 </span>arrayOfText :: Toml.Key -&gt; Toml.TomlCodec [Text]
+<span class="lineno">  508 </span><span class="decl"><span class="istickedoff">arrayOfText = Toml.arrayOf Toml._Text</span></span>
+<span class="lineno">  509 </span>
+<span class="lineno">  510 </span>workdirConfigCodec :: Toml.TomlCodec WorkdirConfig
+<span class="lineno">  511 </span><span class="decl"><span class="istickedoff">workdirConfigCodec = WorkdirConfig</span>
+<span class="lineno">  512 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.bool &quot;cleanup_on_exit&quot;) .= wdcCleanupOnExit</span></span>
+<span class="lineno">  513 </span>
+<span class="lineno">  514 </span>skillsConfigCodec :: Toml.TomlCodec SkillsConfig
+<span class="lineno">  515 </span><span class="decl"><span class="istickedoff">skillsConfigCodec = SkillsConfig</span>
+<span class="lineno">  516 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.text &quot;autoload&quot;) .= scAutoload</span>
+<span class="lineno">  517 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.bool &quot;available_skills&quot;) .= scAvailableSkills</span></span>
+<span class="lineno">  518 </span>
+<span class="lineno">  519 </span>agentConfigCodec :: Toml.TomlCodec AgentConfig
+<span class="lineno">  520 </span><span class="decl"><span class="istickedoff">agentConfigCodec = AgentConfig</span>
+<span class="lineno">  521 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.bool &quot;available_agents&quot;) .= acAvailableAgents</span></span>
+<span class="lineno">  522 </span>
+<span class="lineno">  523 </span>normalizeProvidersTable :: Toml.TOML -&gt; Toml.TOML
+<span class="lineno">  524 </span><span class="decl"><span class="istickedoff">normalizeProvidersTable t =</span>
+<span class="lineno">  525 </span><span class="spaces">  </span><span class="istickedoff">t { Toml.tomlTables = HashMap.adjust explicitNode &quot;providers&quot; (Toml.tomlTables t) }</span>
+<span class="lineno">  526 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  527 </span><span class="spaces">    </span><span class="istickedoff">explicitNode :: Toml.PrefixTree Toml.TOML -&gt; Toml.PrefixTree Toml.TOML</span>
+<span class="lineno">  528 </span><span class="spaces">    </span><span class="istickedoff">explicitNode tree = case tree of</span>
+<span class="lineno">  529 </span><span class="spaces">      </span><span class="istickedoff">Toml.Branch pref Nothing children -&gt;</span>
+<span class="lineno">  530 </span><span class="spaces">        </span><span class="istickedoff">Toml.Leaf pref (mempty { Toml.tomlTables = children })</span>
+<span class="lineno">  531 </span><span class="spaces">      </span><span class="istickedoff">Toml.Branch _ (Just _) _ -&gt; <span class="nottickedoff">tree</span></span>
+<span class="lineno">  532 </span><span class="spaces">      </span><span class="istickedoff">Toml.Leaf (_ :|| [])  _  -&gt; tree</span>
+<span class="lineno">  533 </span><span class="spaces">      </span><span class="istickedoff">Toml.Leaf (_ :|| (p : ps)) v -&gt;</span>
+<span class="lineno">  534 </span><span class="spaces">        </span><span class="istickedoff">Toml.Leaf (&quot;providers&quot; :|| []) (mempty { Toml.tomlTables = Toml.single (p :|| ps) v })</span></span>
+<span class="lineno">  535 </span>
+<span class="lineno">  536 </span>normalizeChannelsTable :: Toml.TOML -&gt; Toml.TOML
+<span class="lineno">  537 </span><span class="decl"><span class="istickedoff">normalizeChannelsTable t =</span>
+<span class="lineno">  538 </span><span class="spaces">  </span><span class="istickedoff">t { Toml.tomlTables = HashMap.adjust explicitNode &quot;channels&quot; (Toml.tomlTables t) }</span>
+<span class="lineno">  539 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  540 </span><span class="spaces">    </span><span class="istickedoff">explicitNode :: Toml.PrefixTree Toml.TOML -&gt; Toml.PrefixTree Toml.TOML</span>
+<span class="lineno">  541 </span><span class="spaces">    </span><span class="istickedoff">explicitNode tree = case tree of</span>
+<span class="lineno">  542 </span><span class="spaces">      </span><span class="istickedoff">Toml.Branch pref Nothing children -&gt;</span>
+<span class="lineno">  543 </span><span class="spaces">        </span><span class="istickedoff">Toml.Leaf pref (mempty { Toml.tomlTables = children })</span>
+<span class="lineno">  544 </span><span class="spaces">      </span><span class="istickedoff">Toml.Branch _ (Just _) _ -&gt; <span class="nottickedoff">tree</span></span>
+<span class="lineno">  545 </span><span class="spaces">      </span><span class="istickedoff">Toml.Leaf (_ :|| [])  _  -&gt; tree</span>
+<span class="lineno">  546 </span><span class="spaces">      </span><span class="istickedoff">Toml.Leaf (_ :|| (p : ps)) v -&gt;</span>
+<span class="lineno">  547 </span><span class="spaces">        </span><span class="istickedoff">Toml.Leaf (&quot;channels&quot; :|| []) (mempty { Toml.tomlTables = Toml.single (p :|| ps) v })</span></span>
+<span class="lineno">  548 </span>
+<span class="lineno">  549 </span>migrateLegacyChannels :: RuntimeConfig -&gt; RuntimeConfig
+<span class="lineno">  550 </span><span class="decl"><span class="istickedoff">migrateLegacyChannels cfg =</span>
+<span class="lineno">  551 </span><span class="spaces">  </span><span class="istickedoff">let chans0 = rcChannels cfg</span>
+<span class="lineno">  552 </span><span class="spaces">      </span><span class="istickedoff">chans1 = case (Map.notMember (ChannelId &quot;signal&quot;) chans0, rcSignal cfg) of</span>
+<span class="lineno">  553 </span><span class="spaces">        </span><span class="istickedoff">(True, Just sig) -&gt; Map.insert (ChannelId &quot;signal&quot;) (fromSignalConfig sig) chans0</span>
+<span class="lineno">  554 </span><span class="spaces">        </span><span class="istickedoff">_                -&gt; chans0</span>
+<span class="lineno">  555 </span><span class="spaces">      </span><span class="istickedoff">chans2 = case (Map.notMember (ChannelId &quot;telegram&quot;) chans1, rcTelegram cfg) of</span>
+<span class="lineno">  556 </span><span class="spaces">        </span><span class="istickedoff">(True, Just tg) -&gt; Map.insert (ChannelId &quot;telegram&quot;) (fromTelegramConfig tg) chans1</span>
+<span class="lineno">  557 </span><span class="spaces">        </span><span class="istickedoff">_               -&gt; chans1</span>
+<span class="lineno">  558 </span><span class="spaces">  </span><span class="istickedoff">in cfg { rcChannels = chans2 }</span></span>
+<span class="lineno">  559 </span>
+<span class="lineno">  560 </span>loadRuntimeConfig :: FilePath -&gt; IO (Either Text RuntimeConfig)
+<span class="lineno">  561 </span><span class="decl"><span class="istickedoff">loadRuntimeConfig path = do</span>
+<span class="lineno">  562 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist path</span>
+<span class="lineno">  563 </span><span class="spaces">  </span><span class="istickedoff">if not exists</span>
+<span class="lineno">  564 </span><span class="spaces">    </span><span class="istickedoff">then pure (Right defaultRuntimeConfig)</span>
+<span class="lineno">  565 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  566 </span><span class="spaces">      </span><span class="istickedoff">contents &lt;- TIO.readFile path</span>
+<span class="lineno">  567 </span><span class="spaces">      </span><span class="istickedoff">pure $ case Toml.parse (preprocessToolOutputToml contents) of</span>
+<span class="lineno">  568 </span><span class="spaces">        </span><span class="istickedoff">Left err   -&gt; Left <span class="nottickedoff">(Toml.unTomlParseError err)</span></span>
+<span class="lineno">  569 </span><span class="spaces">        </span><span class="istickedoff">Right toml</span>
+<span class="lineno">  570 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt;</span>
+<span class="lineno">  571 </span><span class="spaces">              </span><span class="istickedoff">case Toml.runTomlCodec runtimeConfigCodec (normalizeChannelsTable (normalizeProvidersTable toml)) of</span>
+<span class="lineno">  572 </span><span class="spaces">                </span><span class="istickedoff">Success cfg  -&gt; Right (migrateLegacyChannels (noteMalformedContext toml cfg))</span>
+<span class="lineno">  573 </span><span class="spaces">                </span><span class="istickedoff">Failure errs -&gt; <span class="nottickedoff">Left (Toml.prettyTomlDecodeErrors errs)</span></span></span>
+<span class="lineno">  574 </span>
+<span class="lineno">  575 </span>noteMalformedContext :: Toml.TOML -&gt; RuntimeConfig -&gt; RuntimeConfig
+<span class="lineno">  576 </span><span class="decl"><span class="istickedoff">noteMalformedContext toml cfg</span>
+<span class="lineno">  577 </span><span class="spaces">  </span><span class="istickedoff">| contextSectionMalformed toml = cfg { rcContext = Just (ContextFileConfig <span class="nottickedoff">Nothing</span> True) }</span>
+<span class="lineno">  578 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = cfg</span></span>
+<span class="lineno">  579 </span>
+<span class="lineno">  580 </span>saveRuntimeConfig :: FilePath -&gt; RuntimeConfig -&gt; IO ()
+<span class="lineno">  581 </span><span class="decl"><span class="istickedoff">saveRuntimeConfig path cfg = do</span>
+<span class="lineno">  582 </span><span class="spaces">  </span><span class="istickedoff">let encoded = restoreToolOutputToml (Toml.encode runtimeConfigCodec cfg)</span>
+<span class="lineno">  583 </span><span class="spaces">      </span><span class="istickedoff">tmp     = path &lt;&gt; &quot;.tmp&quot;</span>
+<span class="lineno">  584 </span><span class="spaces">  </span><span class="istickedoff">TIO.writeFile tmp encoded</span>
+<span class="lineno">  585 </span><span class="spaces">  </span><span class="istickedoff">renameFile tmp path</span></span>
+<span class="lineno">  586 </span>
+<span class="lineno">  587 </span>{-# NOINLINE configWriteLock #-}
+<span class="lineno">  588 </span>configWriteLock :: MVar ()
+<span class="lineno">  589 </span><span class="decl"><span class="istickedoff">configWriteLock = unsafePerformIO (newMVar <span class="nottickedoff">()</span>)</span></span>
+<span class="lineno">  590 </span>
+<span class="lineno">  591 </span>updateRuntimeConfig :: FilePath -&gt; (RuntimeConfig -&gt; RuntimeConfig) -&gt; IO (Either Text ())
+<span class="lineno">  592 </span><span class="decl"><span class="istickedoff">updateRuntimeConfig path f = withMVar configWriteLock $ \_ -&gt; do</span>
+<span class="lineno">  593 </span><span class="spaces">  </span><span class="istickedoff">stillLegacy &lt;- loadLegacyGatewayTable path</span>
+<span class="lineno">  594 </span><span class="spaces">  </span><span class="istickedoff">case stillLegacy of</span>
+<span class="lineno">  595 </span><span class="spaces">    </span><span class="istickedoff">Just _    -&gt; pure (Left gatewayTableRefusal)</span>
+<span class="lineno">  596 </span><span class="spaces">    </span><span class="istickedoff">Nothing   -&gt; do</span>
+<span class="lineno">  597 </span><span class="spaces">      </span><span class="istickedoff">result &lt;- loadRuntimeConfig path</span>
+<span class="lineno">  598 </span><span class="spaces">      </span><span class="istickedoff">case result of</span>
+<span class="lineno">  599 </span><span class="spaces">        </span><span class="istickedoff">Left err  -&gt; pure (Left <span class="nottickedoff">err</span>)</span>
+<span class="lineno">  600 </span><span class="spaces">        </span><span class="istickedoff">Right cfg -&gt; saveRuntimeConfig path (f cfg) &gt;&gt; pure (Right ())</span></span>
+<span class="lineno">  601 </span>
+<span class="lineno">  602 </span>gatewayTableRefusal :: Text
+<span class="lineno">  603 </span><span class="decl"><span class="istickedoff">gatewayTableRefusal =</span>
+<span class="lineno">  604 </span><span class="spaces">  </span><span class="istickedoff">&quot;config.toml still carries a [gateway] table, which this build cannot write &quot;</span>
+<span class="lineno">  605 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; &quot;back. Start `seal serve` or `seal tui` once to move it into &quot;</span>
+<span class="lineno">  606 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; &quot;~/.seal/security.toml, then retry.&quot;</span></span>
+<span class="lineno">  607 </span>
+<span class="lineno">  608 </span>providerDefaultModel :: RuntimeConfig -&gt; Text -&gt; Maybe Text
+<span class="lineno">  609 </span><span class="decl"><span class="istickedoff">providerDefaultModel cfg lbl = pcDefaultModel =&lt;&lt; Map.lookup lbl (rcProviders cfg)</span></span>
+<span class="lineno">  610 </span>
+<span class="lineno">  611 </span>providerBaseUrl :: RuntimeConfig -&gt; Text -&gt; Maybe Text
+<span class="lineno">  612 </span><span class="decl"><span class="istickedoff">providerBaseUrl cfg lbl = pcBaseUrl =&lt;&lt; Map.lookup lbl (rcProviders cfg)</span></span>
+<span class="lineno">  613 </span>
+<span class="lineno">  614 </span>providerModels :: RuntimeConfig -&gt; Text -&gt; [Text]
+<span class="lineno">  615 </span><span class="decl"><span class="istickedoff">providerModels cfg lbl =</span>
+<span class="lineno">  616 </span><span class="spaces">  </span><span class="istickedoff">fromMaybe [] (pcModels =&lt;&lt; Map.lookup lbl (rcProviders cfg))</span></span>
+<span class="lineno">  617 </span>
+<span class="lineno">  618 </span>retrievalMaxScanBytes :: RuntimeConfig -&gt; Int
+<span class="lineno">  619 </span><span class="decl"><span class="istickedoff">retrievalMaxScanBytes cfg =</span>
+<span class="lineno">  620 </span><span class="spaces">  </span><span class="istickedoff">fromMaybe defaultRetrievalMaxScanBytes (rcRetrieval cfg &gt;&gt;= rcMaxScanBytes)</span></span>
+<span class="lineno">  621 </span>
+<span class="lineno">  622 </span>onDemandSchemas :: RuntimeConfig -&gt; Bool
+<span class="lineno">  623 </span><span class="decl"><span class="istickedoff">onDemandSchemas cfg = fromMaybe False (rcOnDemandSchemas cfg)</span></span>
+<span class="lineno">  624 </span>
+<span class="lineno">  625 </span>defaultAutoloadSkill :: Text
+<span class="lineno">  626 </span><span class="decl"><span class="istickedoff">defaultAutoloadSkill = &quot;seal-usage&quot;</span></span>
+<span class="lineno">  627 </span>
+<span class="lineno">  628 </span>resolvedAutoloadSkill :: RuntimeConfig -&gt; Maybe Text
+<span class="lineno">  629 </span><span class="decl"><span class="istickedoff">resolvedAutoloadSkill cfg =</span>
+<span class="lineno">  630 </span><span class="spaces">  </span><span class="istickedoff">case rcSkills cfg &gt;&gt;= scAutoload of</span>
+<span class="lineno">  631 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; Just defaultAutoloadSkill</span>
+<span class="lineno">  632 </span><span class="spaces">    </span><span class="istickedoff">Just t  -&gt; if T.null t then Nothing else Just t</span></span>
+<span class="lineno">  633 </span>
+<span class="lineno">  634 </span>resolvedAvailableSkills :: RuntimeConfig -&gt; Bool
+<span class="lineno">  635 </span><span class="decl"><span class="istickedoff">resolvedAvailableSkills cfg =</span>
+<span class="lineno">  636 </span><span class="spaces">  </span><span class="istickedoff">fromMaybe True (rcSkills cfg &gt;&gt;= scAvailableSkills)</span></span>
+<span class="lineno">  637 </span>
+<span class="lineno">  638 </span>resolvedAvailableAgents :: RuntimeConfig -&gt; Bool
+<span class="lineno">  639 </span><span class="decl"><span class="istickedoff">resolvedAvailableAgents cfg =</span>
+<span class="lineno">  640 </span><span class="spaces">  </span><span class="istickedoff">fromMaybe True (rcAgent cfg &gt;&gt;= acAvailableAgents)</span></span>
+<span class="lineno">  641 </span>
+<span class="lineno">  642 </span>upsertProvider :: Text -&gt; (ProviderConfig -&gt; ProviderConfig) -&gt; RuntimeConfig -&gt; RuntimeConfig
+<span class="lineno">  643 </span><span class="decl"><span class="istickedoff">upsertProvider lbl f cfg =</span>
+<span class="lineno">  644 </span><span class="spaces">  </span><span class="istickedoff">cfg { rcProviders = Map.insertWith (\_ old -&gt; f old) lbl (f emptyProviderConfig) (rcProviders cfg) }</span></span>
+<span class="lineno">  645 </span>
+<span class="lineno">  646 </span>deleteProvider :: Text -&gt; RuntimeConfig -&gt; RuntimeConfig
+<span class="lineno">  647 </span><span class="decl"><span class="istickedoff">deleteProvider lbl cfg =</span>
+<span class="lineno">  648 </span><span class="spaces">  </span><span class="istickedoff">cfg { rcProviders = Map.delete lbl (rcProviders cfg) }</span></span>
+<span class="lineno">  649 </span>
+<span class="lineno">  650 </span>emptyChannelConfig :: ChannelConfig
+<span class="lineno">  651 </span><span class="decl"><span class="istickedoff">emptyChannelConfig = ChannelConfig</span>
+<span class="lineno">  652 </span><span class="spaces">  </span><span class="istickedoff">{ ccKind           = <span class="nottickedoff">Signal</span></span>
+<span class="lineno">  653 </span><span class="spaces">  </span><span class="istickedoff">, ccLabel          = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  654 </span><span class="spaces">  </span><span class="istickedoff">, ccAccount        = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  655 </span><span class="spaces">  </span><span class="istickedoff">, ccToken          = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  656 </span><span class="spaces">  </span><span class="istickedoff">, ccTextChunkLimit = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  657 </span><span class="spaces">  </span><span class="istickedoff">, ccAllowFrom      = <span class="nottickedoff">AllowAll</span></span>
+<span class="lineno">  658 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  659 </span>
+<span class="lineno">  660 </span>upsertChannel :: ChannelId -&gt; (ChannelConfig -&gt; ChannelConfig) -&gt; RuntimeConfig -&gt; RuntimeConfig
+<span class="lineno">  661 </span><span class="decl"><span class="istickedoff">upsertChannel cid f cfg =</span>
+<span class="lineno">  662 </span><span class="spaces">  </span><span class="istickedoff">cfg { rcChannels = Map.insertWith (\_ old -&gt; f old) cid (f emptyChannelConfig) (rcChannels cfg) }</span></span>
+<span class="lineno">  663 </span>
+<span class="lineno">  664 </span>deleteChannel :: ChannelId -&gt; RuntimeConfig -&gt; RuntimeConfig
+<span class="lineno">  665 </span><span class="decl"><span class="istickedoff">deleteChannel cid cfg =</span>
+<span class="lineno">  666 </span><span class="spaces">  </span><span class="istickedoff">cfg { rcChannels = Map.delete cid (rcChannels cfg) }</span></span>
+
+</pre>
+</body>
+</html>

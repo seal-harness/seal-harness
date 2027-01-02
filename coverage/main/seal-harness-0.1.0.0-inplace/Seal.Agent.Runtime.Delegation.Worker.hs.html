@@ -1,0 +1,680 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Agent.Runtime.Delegation.Worker
+<span class="lineno">    3 </span>  ( mkDelegateWorker
+<span class="lineno">    4 </span>  , childCcPrompt
+<span class="lineno">    5 </span>  , delegationBlocklist
+<span class="lineno">    6 </span>  , childBlocklist
+<span class="lineno">    7 </span>  , effectiveRole
+<span class="lineno">    8 </span>  , intersectAllowList
+<span class="lineno">    9 </span>  , filterBlocklistedWith
+<span class="lineno">   10 </span>  , narrowAllowListWith
+<span class="lineno">   11 </span>  , handoffRepo
+<span class="lineno">   12 </span>  , handoffMachine
+<span class="lineno">   13 </span>  , handoffRepoRegistry
+<span class="lineno">   14 </span>  , dispatchHandoffRepo
+<span class="lineno">   15 </span>  , DelegationWorkerDeps (..)
+<span class="lineno">   16 </span>  , resolveExitReason
+<span class="lineno">   17 </span>  , resolveChildProvider
+<span class="lineno">   18 </span>  , defNamedProvider
+<span class="lineno">   19 </span>  ) where
+<span class="lineno">   20 </span>
+<span class="lineno">   21 </span>import Control.Applicative ((&lt;|&gt;))
+<span class="lineno">   22 </span>import Data.Aeson.Key qualified as Key
+<span class="lineno">   23 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   24 </span>import Seal.Agent.Runtime.AgentRecord
+<span class="lineno">   25 </span>  ( Activity (..), AgentRecord (..), AgentState (..), readAgentRecord
+<span class="lineno">   26 </span>  , writeAgentRecord )
+<span class="lineno">   27 </span>import Control.Exception (SomeException, catch, mask, onException)
+<span class="lineno">   28 </span>import Control.Monad.IO.Class (liftIO)
+<span class="lineno">   29 </span>import Data.Aeson (Value (..), object, toJSON, (.=))
+<span class="lineno">   30 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   31 </span>import Data.Maybe (fromMaybe, isJust, listToMaybe)
+<span class="lineno">   32 </span>import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
+<span class="lineno">   33 </span>import Data.Set qualified as Set
+<span class="lineno">   34 </span>import Data.Text (Text)
+<span class="lineno">   35 </span>import Data.Text qualified as T
+<span class="lineno">   36 </span>import Data.Time (getCurrentTime)
+<span class="lineno">   37 </span>import Katip (Severity (..), ls)
+<span class="lineno">   38 </span>import System.Directory (createDirectoryIfMissing)
+<span class="lineno">   39 </span>
+<span class="lineno">   40 </span>import Seal.Agent.Def.Backend (AgentDefBackend)
+<span class="lineno">   41 </span>import Seal.Agent.Def.Types (AgentDef (..), agentDefIdText)
+<span class="lineno">   42 </span>import Seal.Agent.Env (AgentEnv (..))
+<span class="lineno">   43 </span>import Seal.Agent.StreamTimeout (StreamTimeoutConfig)
+<span class="lineno">   44 </span>import Seal.Agent.VccCompaction (VccConfig)
+<span class="lineno">   45 </span>import Seal.Agent.Loop (ChildStopKind (..), childStopKind, runTurn)
+<span class="lineno">   46 </span>import Seal.Agent.Runtime.Delegation
+<span class="lineno">   47 </span>  ( AgentWorkerBuilder
+<span class="lineno">   48 </span>  , ChildExitReason (..)
+<span class="lineno">   49 </span>  , ChildTask (..)
+<span class="lineno">   50 </span>  , ChildWorkerOutcome (..)
+<span class="lineno">   51 </span>  , ChildProviderInfo (..)
+<span class="lineno">   52 </span>  , ChildRunHooks (..)
+<span class="lineno">   53 </span>  , RepoSpec (..)
+<span class="lineno">   54 </span>  , catchChildSync
+<span class="lineno">   55 </span>  )
+<span class="lineno">   56 </span>import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
+<span class="lineno">   57 </span>import Data.Default (def)
+<span class="lineno">   58 </span>import System.FilePath ((&lt;/&gt;))
+<span class="lineno">   59 </span>
+<span class="lineno">   60 </span>import Seal.Tools.OutputLog (OutputLogDir (..))
+<span class="lineno">   61 </span>import Seal.Tools.OutputTransform (TransformConfig)
+<span class="lineno">   62 </span>import Seal.Config.Paths
+<span class="lineno">   63 </span>  ( SealPaths, SessionLocation (..), locateSession, sessionDir, sessionLogPath )
+<span class="lineno">   64 </span>import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText)
+<span class="lineno">   65 </span>import Seal.Handles.AskReply (ApprovalCache, AskKind (..), noPromptReply)
+<span class="lineno">   66 </span>import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptWrite (..), recordSessionNoticeEntry, withIndexedTranscript)
+<span class="lineno">   67 </span>import Seal.ISA.Dispatch (dispatch, recordSetupRepoResult)
+<span class="lineno">   68 </span>import Seal.ISA.Opcode (localBackend)
+<span class="lineno">   69 </span>import Seal.ISA.Ops.Repo (setupRepoOp)
+<span class="lineno">   70 </span>import Seal.ISA.Registry (Registry, mkRegistry)
+<span class="lineno">   71 </span>import Seal.ISA.RepeatDetect (RepeatTrack)
+<span class="lineno">   72 </span>import Seal.Logging.Exceptions (mkCorrelationId)
+<span class="lineno">   73 </span>import Seal.Logging.Global (globalLogIO)
+<span class="lineno">   74 </span>import Seal.Providers.Class (SomeProvider)
+<span class="lineno">   75 </span>import Seal.Providers.Registry
+<span class="lineno">   76 </span>  ( resolveDefaultModelForName )
+<span class="lineno">   77 </span>import Seal.Config.File (RuntimeConfig (..), providerDefaultModel)
+<span class="lineno">   78 </span>import Seal.Security.Policy (AllowList (..), AutonomyLevel)
+<span class="lineno">   79 </span>import Seal.Harness.Id (harnessIdToText, newHarnessId)
+<span class="lineno">   80 </span>import Seal.Session.Log (appendSessionLog)
+<span class="lineno">   81 </span>import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
+<span class="lineno">   82 </span>import Seal.Transcript.TurnFailure (classify, renderForLog, renderForModel, tfHeadline, tfRef)
+<span class="lineno">   83 </span>import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
+<span class="lineno">   84 </span>import Seal.Session.Store (saveChildSessionMeta, saveSessionMeta)
+<span class="lineno">   85 </span>import Seal.SourceControl.Clone (CloneDeps)
+<span class="lineno">   86 </span>import Seal.Tools.Args (branchNameText, mkBranchName)
+<span class="lineno">   87 </span>import Seal.Tools.Exec.Abort (AbortFlag)
+<span class="lineno">   88 </span>import Seal.Config.Machines (MachineName, Selectable)
+<span class="lineno">   89 </span>import Seal.Session.Machine (defaultMachineNow)
+<span class="lineno">   90 </span>import Seal.Tools.Exec.Machine (rtSelectable)
+<span class="lineno">   91 </span>import Seal.Tools.Exec.UIO.Internal (UIOEnv (..), runUIOWithEnv)
+<span class="lineno">   92 </span>import Seal.Tools.Exec.UIOGit (uioCdCloneDeps)
+<span class="lineno">   93 </span>import Seal.Tools.Timeout (ToolTimeoutConfig)
+<span class="lineno">   94 </span>import Seal.Types.App (App, runApp)
+<span class="lineno">   95 </span>import Seal.Types.Env (Env)
+<span class="lineno">   96 </span>
+<span class="lineno">   97 </span>-- | Opcodes that a child agent must NEVER have access to. Mirrors Hermes'
+<span class="lineno">   98 </span>-- @DELEGATE_BLOCKED_TOOLS@. Stripping these means a child cannot:
+<span class="lineno">   99 </span>--
+<span class="lineno">  100 </span>--   * recursively spawn its own subagents (@AGENT_START@) — that would
+<span class="lineno">  101 </span>--     bypass the depth cap;
+<span class="lineno">  102 </span>--   * mutate agent definitions (@AGENT_DEF_WRITE@ / @AGENT_DEF_DELETE@) —
+<span class="lineno">  103 </span>--     only the parent should evolve the def store;
+<span class="lineno">  104 </span>--   * introspect or control live instances (@AGENT_INSTANCES@ /
+<span class="lineno">  105 </span>--     @AGENT_STATUS@ / @AGENT_STOP@ / @AGENT_INTERRUPT@) — those are
+<span class="lineno">  106 </span>--     parent/operator controls, not child tools.
+<span class="lineno">  107 </span>delegationBlocklist :: Set.Set OpName
+<span class="lineno">  108 </span><span class="decl"><span class="istickedoff">delegationBlocklist = Set.fromList</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">[ OpName &quot;AGENT_START&quot;</span>
+<span class="lineno">  110 </span><span class="spaces">  </span><span class="istickedoff">, OpName &quot;AGENT_DEF_WRITE&quot;</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">, OpName &quot;AGENT_DEF_DELETE&quot;</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">, OpName &quot;AGENT_INSTANCES&quot;</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">, OpName &quot;AGENT_STATUS&quot;</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">, OpName &quot;AGENT_STOP&quot;</span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="istickedoff">, OpName &quot;AGENT_INTERRUPT&quot;</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  117 </span>
+<span class="lineno">  118 </span>childBlocklist :: Maybe Text -&gt; Bool -&gt; Set.Set OpName
+<span class="lineno">  119 </span><span class="decl"><span class="istickedoff">childBlocklist _ _ = Set.delete (OpName &quot;AGENT_START&quot;) delegationBlocklist</span></span>
+<span class="lineno">  120 </span>
+<span class="lineno">  121 </span>effectiveRole :: Maybe Text -&gt; Maybe Text -&gt; Maybe Text
+<span class="lineno">  122 </span><span class="decl"><span class="istickedoff">effectiveRole defRole (Just &quot;leaf&quot;) = case defRole of</span>
+<span class="lineno">  123 </span><span class="spaces">  </span><span class="istickedoff">Just &quot;orchestrator&quot; -&gt; Just &quot;leaf&quot;</span>
+<span class="lineno">  124 </span><span class="spaces">  </span><span class="istickedoff">other               -&gt; other</span>
+<span class="lineno">  125 </span><span class="spaces"></span><span class="istickedoff">effectiveRole defRole _ = defRole</span></span>
+<span class="lineno">  126 </span>
+<span class="lineno">  127 </span>intersectAllowList :: AllowList OpName -&gt; (OpName -&gt; Bool) -&gt; AllowList OpName
+<span class="lineno">  128 </span><span class="decl"><span class="istickedoff">intersectAllowList AllowAll _         = AllowAll</span>
+<span class="lineno">  129 </span><span class="spaces"></span><span class="istickedoff">intersectAllowList (AllowOnly xs) inBase = AllowOnly (Set.filter inBase xs)</span></span>
+<span class="lineno">  130 </span>
+<span class="lineno">  131 </span>narrowAllowListWith :: Set.Set OpName -&gt; AllowList OpName -&gt; AllowList OpName
+<span class="lineno">  132 </span><span class="decl"><span class="istickedoff">narrowAllowListWith _ AllowAll       = <span class="nottickedoff">AllowAll</span></span>
+<span class="lineno">  133 </span><span class="spaces"></span><span class="istickedoff">narrowAllowListWith bl (AllowOnly xs) = AllowOnly (Set.difference xs bl)</span></span>
+<span class="lineno">  134 </span>
+<span class="lineno">  135 </span>filterBlocklistedWith :: [opcode] -&gt; Set.Set OpName -&gt; (opcode -&gt; OpName) -&gt; [opcode]
+<span class="lineno">  136 </span><span class="decl"><span class="istickedoff">filterBlocklistedWith ops bl getName =</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">[ o | o &lt;- ops, <span class="tickonlytrue">not (getName o `Set.member` bl)</span> ]</span></span>
+<span class="lineno">  138 </span>
+<span class="lineno">  139 </span>data DelegationWorkerDeps = DelegationWorkerDeps
+<span class="lineno">  140 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdPaths</span></span></span>        :: SealPaths
+<span class="lineno">  141 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdParentSid</span></span></span>    :: SessionId
+<span class="lineno">  142 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdParentLineage</span></span></span> :: [SessionId]
+<span class="lineno">  143 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">dwdAppEnv</span></span></span>       :: Env
+<span class="lineno">  144 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdMkUIOEnv</span></span></span> :: Maybe FilePath -&gt; SessionId -&gt; IO UIOEnv
+<span class="lineno">  145 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdParentWorkdir</span></span></span> :: Maybe FilePath
+<span class="lineno">  146 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdAutonomy</span></span></span>     :: AutonomyLevel
+<span class="lineno">  147 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">dwdApprovals</span></span></span>    :: ApprovalCache
+<span class="lineno">  148 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdOnDemand</span></span></span>     :: Bool
+<span class="lineno">  149 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">dwdVccCompaction</span></span></span> :: Maybe VccConfig
+<span class="lineno">  150 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdParentDepth</span></span></span>  :: Int
+<span class="lineno">  151 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdResolveProvider</span></span></span>
+<span class="lineno">  152 </span>      :: AgentDef
+<span class="lineno">  153 </span>      -&gt; IO (Either Text (SomeProvider, ModelId, ChildProviderInfo))
+<span class="lineno">  154 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdResolveProviderOverride</span></span></span>
+<span class="lineno">  155 </span>      :: Maybe (AgentDef -&gt; IO (Either Text (SomeProvider, ModelId, ChildProviderInfo)))
+<span class="lineno">  156 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">dwdUnionDefBackend</span></span></span> :: AgentDefBackend
+<span class="lineno">  157 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdChildRegistry</span></span></span>
+<span class="lineno">  158 </span>      :: [SessionId] -&gt; AgentDef -&gt; Int -&gt; Maybe Text -&gt; SessionId -&gt; ChannelCaps -&gt; IO Registry
+<span class="lineno">  159 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdChildSystemPrompt</span></span></span> :: AgentDef -&gt; ChildTask -&gt; IO (Maybe Text)
+<span class="lineno">  160 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdOnEntry</span></span></span> :: SessionId -&gt; IO ()
+<span class="lineno">  161 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdChannel</span></span></span> :: Text
+<span class="lineno">  162 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdAbortFlag</span></span></span> :: SessionId -&gt; IO AbortFlag
+<span class="lineno">  163 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdRepeatTrack</span></span></span> :: SessionId -&gt; IO RepeatTrack
+<span class="lineno">  164 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdToolTimeout</span></span></span> :: ToolTimeoutConfig
+<span class="lineno">  165 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdStreamTimeout</span></span></span> :: StreamTimeoutConfig
+<span class="lineno">  166 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdOutputTransform</span></span></span> :: TransformConfig
+<span class="lineno">  167 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdTopLevel</span></span></span> :: !Bool
+<span class="lineno">  168 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdMaxTurns</span></span></span> :: Int
+<span class="lineno">  169 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdMaxModelRetries</span></span></span> :: Int
+<span class="lineno">  170 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdRetryBaseDelayMs</span></span></span> :: Int
+<span class="lineno">  171 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">dwdRunStarted</span></span></span> :: SessionId -&gt; IO (Bool -&gt; IO ())
+<span class="lineno">  172 </span>  }
+<span class="lineno">  173 </span>
+<span class="lineno">  174 </span>childCcPrompt :: AskPrompt -&gt; IO Text
+<span class="lineno">  175 </span><span class="decl"><span class="istickedoff">childCcPrompt ap = case apKind ap of</span>
+<span class="lineno">  176 </span><span class="spaces">  </span><span class="istickedoff">AkGate -&gt; pure noPromptReply</span>
+<span class="lineno">  177 </span><span class="spaces">  </span><span class="istickedoff">AkAskHuman -&gt; pure &quot;&quot;</span></span>
+<span class="lineno">  178 </span>
+<span class="lineno">  179 </span>mkDelegateWorker :: DelegationWorkerDeps -&gt; AgentWorkerBuilder
+<span class="lineno">  180 </span><span class="decl"><span class="istickedoff">mkDelegateWorker deps agentDef childSid task hooks = do</span>
+<span class="lineno">  181 </span><span class="spaces">  </span><span class="istickedoff">let topLevel = dwdTopLevel deps</span>
+<span class="lineno">  182 </span><span class="spaces">      </span><span class="istickedoff">paths    = dwdPaths deps</span>
+<span class="lineno">  183 </span><span class="spaces">      </span><span class="istickedoff">childDepth = if topLevel then 0 else dwdParentDepth deps + 1</span>
+<span class="lineno">  184 </span><span class="spaces">  </span><span class="istickedoff">mParentDir &lt;-</span>
+<span class="lineno">  185 </span><span class="spaces">    </span><span class="istickedoff">if topLevel</span>
+<span class="lineno">  186 </span><span class="spaces">      </span><span class="istickedoff">then pure (Right <span class="nottickedoff">(sessionDir paths (dwdParentSid deps))</span>)</span>
+<span class="lineno">  187 </span><span class="spaces">      </span><span class="istickedoff">else do</span>
+<span class="lineno">  188 </span><span class="spaces">        </span><span class="istickedoff">loc &lt;- locateSession paths (dwdParentSid deps)</span>
+<span class="lineno">  189 </span><span class="spaces">        </span><span class="istickedoff">case loc of</span>
+<span class="lineno">  190 </span><span class="spaces">          </span><span class="istickedoff">Located pdir -&gt; pure (Right pdir)</span>
+<span class="lineno">  191 </span><span class="spaces">          </span><span class="istickedoff">NotFound -&gt;</span>
+<span class="lineno">  192 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">pure (Left (&quot;agent start failed: cannot locate the parent session &quot;</span></span>
+<span class="lineno">  193 </span><span class="spaces">                         </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; sessionIdText (dwdParentSid deps)</span></span>
+<span class="lineno">  194 </span><span class="spaces">                         </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; — no directory for that id holds a session.&quot;</span></span>
+<span class="lineno">  195 </span><span class="spaces">                         </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; The spawn cannot be placed, so it is not started.&quot;))</span></span>
+<span class="lineno">  196 </span><span class="spaces">          </span><span class="istickedoff">LookupFailed e -&gt;</span>
+<span class="lineno">  197 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">pure (Left (&quot;agent start failed: looking up the parent session &quot;</span></span>
+<span class="lineno">  198 </span><span class="spaces">                         </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; sessionIdText (dwdParentSid deps)</span></span>
+<span class="lineno">  199 </span><span class="spaces">                         </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; failed: &quot; &lt;&gt; e))</span></span>
+<span class="lineno">  200 </span><span class="spaces">  </span><span class="istickedoff">case mParentDir of</span>
+<span class="lineno">  201 </span><span class="spaces">    </span><span class="istickedoff">Left why -&gt; <span class="nottickedoff">do</span></span>
+<span class="lineno">  202 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">-- Report, do not throw: a thrown exception would bypass crError entirely</span></span>
+<span class="lineno">  203 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">-- and manufacture a fresh &quot;unknown error&quot;, the very defect this change</span></span>
+<span class="lineno">  204 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">-- exists to end. Log against the PARENT's log — the child has no dir.</span></span>
+<span class="lineno">  205 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">appendSessionLog (Just (sessionLogPath paths (dwdParentSid deps))) &quot;ERROR&quot; why</span></span>
+<span class="lineno">  206 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">globalLogIO ErrorS (ls why)</span></span>
+<span class="lineno">  207 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">writeIORef (crhProvider hooks) (defNamedProvider agentDef)</span></span>
+<span class="lineno">  208 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">pure (ChildWorkerOutcome (Just why) CerError 0 0 (Just childSid))</span></span>
+<span class="lineno">  209 </span><span class="spaces">    </span><span class="istickedoff">Right parentDir -&gt; do</span>
+<span class="lineno">  210 </span><span class="spaces">      </span><span class="istickedoff">let childDir = if topLevel</span>
+<span class="lineno">  211 </span><span class="spaces">                       </span><span class="istickedoff">then sessionDir paths childSid</span>
+<span class="lineno">  212 </span><span class="spaces">                       </span><span class="istickedoff">else parentDir &lt;/&gt; &quot;agents&quot; &lt;/&gt; T.unpack (sessionIdText childSid)</span>
+<span class="lineno">  213 </span><span class="spaces">      </span><span class="istickedoff">createDirectoryIfMissing True childDir</span>
+<span class="lineno">  214 </span><span class="spaces">      </span><span class="istickedoff">runChild childDir parentDir topLevel childDepth</span>
+<span class="lineno">  215 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  216 </span><span class="spaces">    </span><span class="istickedoff">runChild childDir parentDirForMeta isTopLvl depth = do</span>
+<span class="lineno">  217 </span><span class="spaces">      </span><span class="istickedoff">writeSpawnRecord deps childDir agentDef task childSid depth</span>
+<span class="lineno">  218 </span><span class="spaces">      </span><span class="istickedoff">let resolve = case dwdResolveProviderOverride deps of</span>
+<span class="lineno">  219 </span><span class="spaces">            </span><span class="istickedoff">Just testResolve -&gt; testResolve <span class="nottickedoff">agentDef</span></span>
+<span class="lineno">  220 </span><span class="spaces">            </span><span class="istickedoff">Nothing          -&gt; dwdResolveProvider deps <span class="nottickedoff">agentDef</span></span>
+<span class="lineno">  221 </span><span class="spaces">      </span><span class="istickedoff">eProv &lt;- resolve</span>
+<span class="lineno">  222 </span><span class="spaces">      </span><span class="istickedoff">case eProv of</span>
+<span class="lineno">  223 </span><span class="spaces">        </span><span class="istickedoff">Left err -&gt; do</span>
+<span class="lineno">  224 </span><span class="spaces">          </span><span class="istickedoff">let <span class="nottickedoff">partial = defNamedProvider agentDef</span></span>
+<span class="lineno">  225 </span><span class="spaces">          </span><span class="istickedoff">writeIORef (crhProvider hooks) <span class="nottickedoff">partial</span></span>
+<span class="lineno">  226 </span><span class="spaces">          </span><span class="istickedoff">pure <span class="nottickedoff">(ChildWorkerOutcome</span></span>
+<span class="lineno">  227 </span><span class="spaces">                 </span><span class="istickedoff"><span class="nottickedoff">(Just (&quot;agent start failed: &quot; &lt;&gt; err))</span></span>
+<span class="lineno">  228 </span><span class="spaces">                 </span><span class="istickedoff"><span class="nottickedoff">CerError 0 0 (Just childSid))</span></span>
+<span class="lineno">  229 </span><span class="spaces">        </span><span class="istickedoff">Right (prov, model, identity) -&gt; do</span>
+<span class="lineno">  230 </span><span class="spaces">          </span><span class="istickedoff">writeIORef (crhProvider hooks) (Just identity)</span>
+<span class="lineno">  231 </span><span class="spaces">          </span><span class="istickedoff">mExisting &lt;- readAgentRecord childDir</span>
+<span class="lineno">  232 </span><span class="spaces">          </span><span class="istickedoff">case mExisting of</span>
+<span class="lineno">  233 </span><span class="spaces">            </span><span class="istickedoff">Just rec -&gt; writeAgentRecord childDir rec</span>
+<span class="lineno">  234 </span><span class="spaces">              </span><span class="istickedoff">{ arProvider = Just (cpiLabel identity)</span>
+<span class="lineno">  235 </span><span class="spaces">              </span><span class="istickedoff">, arModel = let ModelId m = model in if <span class="tickonlyfalse">T.null m</span> then <span class="nottickedoff">Nothing</span> else Just m</span>
+<span class="lineno">  236 </span><span class="spaces">              </span><span class="istickedoff">}</span>
+<span class="lineno">  237 </span><span class="spaces">            </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">pure ()</span></span>
+<span class="lineno">  238 </span><span class="spaces">          </span><span class="istickedoff">withIndexedTranscript childDir $ \childTHandle -&gt; do</span>
+<span class="lineno">  239 </span><span class="spaces">            </span><span class="istickedoff">mRepo &lt;- if isTopLvl</span>
+<span class="lineno">  240 </span><span class="spaces">                       </span><span class="istickedoff">then writeHandoffMeta deps childSid agentDef (ctRepo task)</span>
+<span class="lineno">  241 </span><span class="spaces">                                                </span><span class="istickedoff">(ctDescription task)</span>
+<span class="lineno">  242 </span><span class="spaces">                       </span><span class="istickedoff">else writeChildMeta deps parentDirForMeta childSid (ctDescription task) &gt;&gt; pure Nothing</span>
+<span class="lineno">  243 </span><span class="spaces">            </span><span class="istickedoff">terminalReasonRef &lt;- newIORef (Nothing :: Maybe ChildExitReason)</span>
+<span class="lineno">  244 </span><span class="spaces">            </span><span class="istickedoff">let started = if isTopLvl then dwdRunStarted deps childSid else pure (const (pure <span class="nottickedoff">()</span>))</span>
+<span class="lineno">  245 </span><span class="spaces">                </span><span class="istickedoff">ended finish exitCase = do</span>
+<span class="lineno">  246 </span><span class="spaces">                  </span><span class="istickedoff">crashed &lt;- isJust &lt;$&gt; readIORef terminalReasonRef</span>
+<span class="lineno">  247 </span><span class="spaces">                  </span><span class="istickedoff">finish (not crashed &amp;&amp; exitCase)</span>
+<span class="lineno">  248 </span><span class="spaces">            </span><span class="istickedoff">generalRun started ended $ do</span>
+<span class="lineno">  249 </span><span class="spaces">              </span><span class="istickedoff">summaryRef &lt;- newIORef (Nothing :: Maybe Text)</span>
+<span class="lineno">  250 </span><span class="spaces">              </span><span class="istickedoff">stopFanoutDoneRef &lt;- newIORef False</span>
+<span class="lineno">  251 </span><span class="spaces">              </span><span class="istickedoff">let capturingCaps = def</span>
+<span class="lineno">  252 </span><span class="spaces">                    </span><span class="istickedoff">{ ccSend = \t -&gt; atomicModifyIORef' summaryRef (const (Just <span class="nottickedoff">t</span>, ()))</span>
+<span class="lineno">  253 </span><span class="spaces">                    </span><span class="istickedoff">, ccStreaming    = False</span>
+<span class="lineno">  254 </span><span class="spaces">                    </span><span class="istickedoff">, ccPrompt       = <span class="nottickedoff">childCcPrompt</span></span>
+<span class="lineno">  255 </span><span class="spaces">                    </span><span class="istickedoff">, ccContextNotice = recordSessionNoticeEntry childTHandle</span>
+<span class="lineno">  256 </span><span class="spaces">                    </span><span class="istickedoff">}</span>
+<span class="lineno">  257 </span><span class="spaces">              </span><span class="istickedoff">let childLineage = if <span class="tickonlyfalse">isTopLvl</span></span>
+<span class="lineno">  258 </span><span class="spaces">                                   </span><span class="istickedoff">then <span class="nottickedoff">[childSid]</span></span>
+<span class="lineno">  259 </span><span class="spaces">                                   </span><span class="istickedoff">else childSid : dwdParentLineage deps</span>
+<span class="lineno">  260 </span><span class="spaces">              </span><span class="istickedoff">childReg &lt;- dwdChildRegistry deps childLineage agentDef <span class="nottickedoff">depth</span></span>
+<span class="lineno">  261 </span><span class="spaces">                                            </span><span class="istickedoff"><span class="nottickedoff">(effectiveRole (adRole agentDef) (ctRole task))</span></span>
+<span class="lineno">  262 </span><span class="spaces">                                            </span><span class="istickedoff">childSid capturingCaps</span>
+<span class="lineno">  263 </span><span class="spaces">              </span><span class="istickedoff">let anchor = if ctIsolateWorkdir task then Nothing else dwdParentWorkdir deps</span>
+<span class="lineno">  264 </span><span class="spaces">              </span><span class="istickedoff">childUioEnv &lt;- dwdMkUIOEnv deps anchor <span class="nottickedoff">childSid</span></span>
+<span class="lineno">  265 </span><span class="spaces">              </span><span class="istickedoff">childSystem &lt;- dwdChildSystemPrompt deps agentDef task</span>
+<span class="lineno">  266 </span><span class="spaces">              </span><span class="istickedoff">childAbortFlag &lt;- dwdAbortFlag deps childSid</span>
+<span class="lineno">  267 </span><span class="spaces">              </span><span class="istickedoff">childRepeatTrack &lt;- dwdRepeatTrack deps childSid</span>
+<span class="lineno">  268 </span><span class="spaces">              </span><span class="istickedoff">case mRepo of</span>
+<span class="lineno">  269 </span><span class="spaces">                </span><span class="istickedoff">Nothing -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  270 </span><span class="spaces">                </span><span class="istickedoff">Just repo -&gt; do</span>
+<span class="lineno">  271 </span><span class="spaces">                  </span><span class="istickedoff">cloneDeps &lt;- runUIOWithEnv <span class="nottickedoff">childUioEnv</span> uioCdCloneDeps</span>
+<span class="lineno">  272 </span><span class="spaces">                  </span><span class="istickedoff">runApp <span class="nottickedoff">(dwdAppEnv deps)</span> $</span>
+<span class="lineno">  273 </span><span class="spaces">                    </span><span class="istickedoff">dispatchHandoffRepo childTHandle</span>
+<span class="lineno">  274 </span><span class="spaces">                      </span><span class="istickedoff">(handoffRepoRegistry <span class="nottickedoff">cloneDeps</span> (dwdAutonomy deps)</span>
+<span class="lineno">  275 </span><span class="spaces">                         </span><span class="istickedoff"><span class="nottickedoff">(rtSelectable (uieMachines childUioEnv))</span>)</span>
+<span class="lineno">  276 </span><span class="spaces">                      </span><span class="istickedoff">childUioEnv (dwdToolTimeout deps) childAbortFlag</span>
+<span class="lineno">  277 </span><span class="spaces">                      </span><span class="istickedoff">repo (Just (dwdChannel deps))</span>
+<span class="lineno">  278 </span><span class="spaces">              </span><span class="istickedoff">let childEnvOnStop = Just (\t -&gt; atomicModifyIORef' summaryRef (const (Just t, ())))</span>
+<span class="lineno">  279 </span><span class="spaces">              </span><span class="istickedoff">let env = AgentEnv</span>
+<span class="lineno">  280 </span><span class="spaces">                    </span><span class="istickedoff">{ aeProvider   = prov</span>
+<span class="lineno">  281 </span><span class="spaces">                    </span><span class="istickedoff">, aeProviderLabel = providerLabel agentDef</span>
+<span class="lineno">  282 </span><span class="spaces">                    </span><span class="istickedoff">, aeModel      = model</span>
+<span class="lineno">  283 </span><span class="spaces">                    </span><span class="istickedoff">, aeSystem     = childSystem</span>
+<span class="lineno">  284 </span><span class="spaces">                    </span><span class="istickedoff">, aeRegistry   = childReg</span>
+<span class="lineno">  285 </span><span class="spaces">                    </span><span class="istickedoff">, aeTranscript = childTHandle</span>
+<span class="lineno">  286 </span><span class="spaces">                    </span><span class="istickedoff">, aeBackend    = <span class="nottickedoff">localBackend</span></span>
+<span class="lineno">  287 </span><span class="spaces">                    </span><span class="istickedoff">, aeUIOEnv     = childUioEnv</span>
+<span class="lineno">  288 </span><span class="spaces">                    </span><span class="istickedoff">, aeCaps       = capturingCaps</span>
+<span class="lineno">  289 </span><span class="spaces">                    </span><span class="istickedoff">, aeSession    = <span class="nottickedoff">childSid</span></span>
+<span class="lineno">  290 </span><span class="spaces">                    </span><span class="istickedoff">, aeMaxTurns   = dwdMaxTurns deps</span>
+<span class="lineno">  291 </span><span class="spaces">                    </span><span class="istickedoff">, aeChannel    = dwdChannel deps</span>
+<span class="lineno">  292 </span><span class="spaces">                    </span><span class="istickedoff">, aeMessageSource = Nothing</span>
+<span class="lineno">  293 </span><span class="spaces">                    </span><span class="istickedoff">, aeAutonomy   = dwdAutonomy deps</span>
+<span class="lineno">  294 </span><span class="spaces">                    </span><span class="istickedoff">, aeApprovals  = <span class="nottickedoff">dwdApprovals deps</span></span>
+<span class="lineno">  295 </span><span class="spaces">                    </span><span class="istickedoff">, aeDebugRequestsPath = Nothing</span>
+<span class="lineno">  296 </span><span class="spaces">                        </span><span class="istickedoff">, aeDebugResponsePath = Nothing</span>
+<span class="lineno">  297 </span><span class="spaces">                        </span><span class="istickedoff">, aeMaxModelRetries = dwdMaxModelRetries deps</span>
+<span class="lineno">  298 </span><span class="spaces">                        </span><span class="istickedoff">, aeRetryBaseDelayMs = dwdRetryBaseDelayMs deps</span>
+<span class="lineno">  299 </span><span class="spaces">                    </span><span class="istickedoff">, aeOnEntry    = dwdOnEntry deps childSid</span>
+<span class="lineno">  300 </span><span class="spaces">                    </span><span class="istickedoff">, aeOnUserMessage = Nothing</span>
+<span class="lineno">  301 </span><span class="spaces">                    </span><span class="istickedoff">, aeOnStop     = childEnvOnStop</span>
+<span class="lineno">  302 </span><span class="spaces">                    </span><span class="istickedoff">, aeStopFanoutDone = stopFanoutDoneRef</span>
+<span class="lineno">  303 </span><span class="spaces">                    </span><span class="istickedoff">, aeOnToolCall = \name input -&gt;</span>
+<span class="lineno">  304 </span><span class="spaces">                        </span><span class="istickedoff">updateActivity <span class="nottickedoff">deps</span> childDir <span class="nottickedoff">agentDef</span> <span class="nottickedoff">childSid</span> (toolActivity name input)</span>
+<span class="lineno">  305 </span><span class="spaces">                    </span><span class="istickedoff">, aeOnTextDelta = Nothing</span>
+<span class="lineno">  306 </span><span class="spaces">                    </span><span class="istickedoff">, aeOnDemandSchemas = dwdOnDemand deps</span>
+<span class="lineno">  307 </span><span class="spaces">                    </span><span class="istickedoff">, aeVccCompaction = <span class="nottickedoff">dwdVccCompaction deps</span></span>
+<span class="lineno">  308 </span><span class="spaces">                    </span><span class="istickedoff">, aeLogPath    = Just (childDir &lt;/&gt; &quot;seal.log&quot;)</span>
+<span class="lineno">  309 </span><span class="spaces">                     </span><span class="istickedoff">, aeAbortFlag  = childAbortFlag</span>
+<span class="lineno">  310 </span><span class="spaces">                     </span><span class="istickedoff">, aeRepeatTrack = <span class="nottickedoff">childRepeatTrack</span></span>
+<span class="lineno">  311 </span><span class="spaces">                     </span><span class="istickedoff">, aeOutputLogDir = Just (OutputLogDir (childDir &lt;/&gt; &quot;tool-output&quot;))</span>
+<span class="lineno">  312 </span><span class="spaces">                    </span><span class="istickedoff">, aeOutputTransform = dwdOutputTransform deps</span>
+<span class="lineno">  313 </span><span class="spaces">                    </span><span class="istickedoff">, aeToolTimeout = dwdToolTimeout deps</span>
+<span class="lineno">  314 </span><span class="spaces">                    </span><span class="istickedoff">, aeStreamTimeout = dwdStreamTimeout deps</span>
+<span class="lineno">  315 </span><span class="spaces">                    </span><span class="istickedoff">}</span>
+<span class="lineno">  316 </span><span class="spaces">              </span><span class="istickedoff">catchChildSync (runApp <span class="nottickedoff">(dwdAppEnv deps)</span> (runTurn env (ctGoal task))) $ \e -&gt; do</span>
+<span class="lineno">  317 </span><span class="spaces">                </span><span class="istickedoff">writeIORef terminalReasonRef (Just CerError)</span>
+<span class="lineno">  318 </span><span class="spaces">                </span><span class="istickedoff">reportChildFailure childTHandle childDir childSid e</span>
+<span class="lineno">  319 </span><span class="spaces">              </span><span class="istickedoff">summary &lt;- readIORef summaryRef</span>
+<span class="lineno">  320 </span><span class="spaces">              </span><span class="istickedoff">fanoutDone &lt;- readIORef stopFanoutDoneRef</span>
+<span class="lineno">  321 </span><span class="spaces">              </span><span class="istickedoff">terminalReason &lt;- readIORef terminalReasonRef</span>
+<span class="lineno">  322 </span><span class="spaces">              </span><span class="istickedoff">let exitReason = resolveExitReason summary fanoutDone terminalReason</span>
+<span class="lineno">  323 </span><span class="spaces">              </span><span class="istickedoff">pure (ChildWorkerOutcome summary exitReason 0 0 (Just childSid))</span>
+<span class="lineno">  324 </span><span class="spaces">    </span><span class="istickedoff">generalRun :: IO f -&gt; (f -&gt; Bool -&gt; IO ()) -&gt; IO r -&gt; IO r</span>
+<span class="lineno">  325 </span><span class="spaces">    </span><span class="istickedoff">generalRun started ended act = mask $ \restore -&gt; do</span>
+<span class="lineno">  326 </span><span class="spaces">      </span><span class="istickedoff">finish &lt;- started</span>
+<span class="lineno">  327 </span><span class="spaces">      </span><span class="istickedoff">r &lt;- restore act `onException` <span class="nottickedoff">ended finish False</span></span>
+<span class="lineno">  328 </span><span class="spaces">      </span><span class="istickedoff">ended finish True</span>
+<span class="lineno">  329 </span><span class="spaces">      </span><span class="istickedoff">pure r</span>
+<span class="lineno">  330 </span><span class="spaces">    </span><span class="istickedoff">providerLabel d = if <span class="tickonlyfalse">T.null (adProvider d)</span> then <span class="nottickedoff">&quot;ollama&quot;</span> else adProvider d</span></span>
+<span class="lineno">  331 </span>
+<span class="lineno">  332 </span>resolveExitReason
+<span class="lineno">  333 </span>  :: Maybe Text
+<span class="lineno">  334 </span>  -&gt; Bool
+<span class="lineno">  335 </span>  -&gt; Maybe ChildExitReason
+<span class="lineno">  336 </span>  -&gt; ChildExitReason
+<span class="lineno">  337 </span><span class="decl"><span class="istickedoff">resolveExitReason summary fanoutDone terminalReason = fromMaybe fallback classified</span>
+<span class="lineno">  338 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  339 </span><span class="spaces">    </span><span class="istickedoff">fallback = CerMaxIterations</span>
+<span class="lineno">  340 </span><span class="spaces">    </span><span class="istickedoff">kindToReason = \case</span>
+<span class="lineno">  341 </span><span class="spaces">      </span><span class="istickedoff">CskMaxTurns       -&gt; CerMaxIterations</span>
+<span class="lineno">  342 </span><span class="spaces">      </span><span class="istickedoff">CskProviderError  -&gt; CerError</span>
+<span class="lineno">  343 </span><span class="spaces">      </span><span class="istickedoff">CskRetryExhausted -&gt; CerError</span>
+<span class="lineno">  344 </span><span class="spaces">      </span><span class="istickedoff">CskTruncation     -&gt; CerError</span>
+<span class="lineno">  345 </span><span class="spaces">      </span><span class="istickedoff">CskAbort          -&gt; CerInterrupted</span>
+<span class="lineno">  346 </span><span class="spaces">    </span><span class="istickedoff">classified = case (terminalReason, fanoutDone) of</span>
+<span class="lineno">  347 </span><span class="spaces">      </span><span class="istickedoff">(Just reason, _) -&gt; Just reason</span>
+<span class="lineno">  348 </span><span class="spaces">      </span><span class="istickedoff">(Nothing, True)</span>
+<span class="lineno">  349 </span><span class="spaces">        </span><span class="istickedoff">| (childStopKind &lt;$&gt; summary) == Just (Just CskAbort) -&gt; Just CerInterrupted</span>
+<span class="lineno">  350 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; Just CerCompleted</span>
+<span class="lineno">  351 </span><span class="spaces">      </span><span class="istickedoff">(Nothing, False)  -&gt; case summary of</span>
+<span class="lineno">  352 </span><span class="spaces">        </span><span class="istickedoff">Just s -&gt; case childStopKind s of</span>
+<span class="lineno">  353 </span><span class="spaces">          </span><span class="istickedoff">Just kind -&gt; Just (kindToReason kind)</span>
+<span class="lineno">  354 </span><span class="spaces">          </span><span class="istickedoff">Nothing  -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  355 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; Nothing</span></span>
+<span class="lineno">  356 </span>
+<span class="lineno">  357 </span>writeChildMeta :: DelegationWorkerDeps -&gt; FilePath -&gt; SessionId -&gt; Maybe Text -&gt; IO ()
+<span class="lineno">  358 </span><span class="decl"><span class="istickedoff">writeChildMeta deps parentDir childSid mDescription = do</span>
+<span class="lineno">  359 </span><span class="spaces">  </span><span class="istickedoff">mParent &lt;- loadParentMeta deps</span>
+<span class="lineno">  360 </span><span class="spaces">  </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">  361 </span><span class="spaces">  </span><span class="istickedoff">let (provider, model) = case mParent of</span>
+<span class="lineno">  362 </span><span class="spaces">        </span><span class="istickedoff">Just pm -&gt; (smProvider pm, smModel pm)</span>
+<span class="lineno">  363 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">(&quot;unknown&quot;, &quot;unknown&quot;)</span></span>
+<span class="lineno">  364 </span><span class="spaces">  </span><span class="istickedoff">saveChildSessionMeta <span class="nottickedoff">(dwdPaths deps)</span> parentDir childSid SessionMeta</span>
+<span class="lineno">  365 </span><span class="spaces">    </span><span class="istickedoff">{ smId = childSid</span>
+<span class="lineno">  366 </span><span class="spaces">    </span><span class="istickedoff">, smProvider = provider</span>
+<span class="lineno">  367 </span><span class="spaces">    </span><span class="istickedoff">, smModel = model</span>
+<span class="lineno">  368 </span><span class="spaces">    </span><span class="istickedoff">, smChannel = &quot;agent&quot;</span>
+<span class="lineno">  369 </span><span class="spaces">    </span><span class="istickedoff">, smParent = Just (dwdParentSid deps)</span>
+<span class="lineno">  370 </span><span class="spaces">    </span><span class="istickedoff">, smAgent = Nothing</span>
+<span class="lineno">  371 </span><span class="spaces">    </span><span class="istickedoff">, smSystemOverride = Nothing</span>
+<span class="lineno">  372 </span><span class="spaces">    </span><span class="istickedoff">, smAgentName = Nothing</span>
+<span class="lineno">  373 </span><span class="spaces">    </span><span class="istickedoff">, smDescription = mDescription</span>
+<span class="lineno">  374 </span><span class="spaces">    </span><span class="istickedoff">, smSealFrontMatter = True</span>
+<span class="lineno">  375 </span><span class="spaces">    </span><span class="istickedoff">, smRepoUrl = Nothing</span>
+<span class="lineno">  376 </span><span class="spaces">    </span><span class="istickedoff">,smMachine    = Nothing</span>
+<span class="lineno">  377 </span><span class="spaces">    </span><span class="istickedoff">, smRepoBranch = Nothing</span>
+<span class="lineno">  378 </span><span class="spaces">    </span><span class="istickedoff">, smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False</span>
+<span class="lineno">  379 </span><span class="spaces">    </span><span class="istickedoff">, smCreatedAt = now</span>
+<span class="lineno">  380 </span><span class="spaces">    </span><span class="istickedoff">, smLastActive = now</span>
+<span class="lineno">  381 </span><span class="spaces">    </span><span class="istickedoff">}</span></span>
+<span class="lineno">  382 </span>
+<span class="lineno">  383 </span>loadParentMeta :: DelegationWorkerDeps -&gt; IO (Maybe SessionMeta)
+<span class="lineno">  384 </span><span class="decl"><span class="istickedoff">loadParentMeta deps = readSessionMeta (dwdPaths deps) (dwdParentSid deps)</span></span>
+<span class="lineno">  385 </span>
+<span class="lineno">  386 </span>handoffRepo :: Maybe Text -&gt; Maybe Text -&gt; Maybe SessionMeta -&gt; Maybe RepoSpec
+<span class="lineno">  387 </span><span class="decl"><span class="istickedoff">handoffRepo explicitUrl explicitBranch mParent = case nonBlank explicitUrl of</span>
+<span class="lineno">  388 </span><span class="spaces">  </span><span class="istickedoff">Just url -&gt; Just (RepoSpec url (validBranch (nonBlank explicitBranch)))</span>
+<span class="lineno">  389 </span><span class="spaces">  </span><span class="istickedoff">Nothing  -&gt; do</span>
+<span class="lineno">  390 </span><span class="spaces">    </span><span class="istickedoff">url &lt;- mParent &gt;&gt;= nonBlank . smRepoUrl</span>
+<span class="lineno">  391 </span><span class="spaces">    </span><span class="istickedoff">let inherited = mParent &gt;&gt;= validBranch . smRepoBranch</span>
+<span class="lineno">  392 </span><span class="spaces">        </span><span class="istickedoff">branch = validBranch (nonBlank explicitBranch)</span>
+<span class="lineno">  393 </span><span class="spaces">    </span><span class="istickedoff">pure (RepoSpec url (pick branch inherited))</span>
+<span class="lineno">  394 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  395 </span><span class="spaces">    </span><span class="istickedoff">nonBlank :: Maybe Text -&gt; Maybe Text</span>
+<span class="lineno">  396 </span><span class="spaces">    </span><span class="istickedoff">nonBlank Nothing  = Nothing</span>
+<span class="lineno">  397 </span><span class="spaces">    </span><span class="istickedoff">nonBlank (Just t)</span>
+<span class="lineno">  398 </span><span class="spaces">      </span><span class="istickedoff">| T.null (T.strip t) = Nothing</span>
+<span class="lineno">  399 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>          = Just (T.strip t)</span>
+<span class="lineno">  400 </span><span class="spaces">    </span><span class="istickedoff">validBranch :: Maybe Text -&gt; Maybe Text</span>
+<span class="lineno">  401 </span><span class="spaces">    </span><span class="istickedoff">validBranch Nothing  = Nothing</span>
+<span class="lineno">  402 </span><span class="spaces">    </span><span class="istickedoff">validBranch (Just b) = case mkBranchName b of</span>
+<span class="lineno">  403 </span><span class="spaces">      </span><span class="istickedoff">Right bn -&gt; Just (branchNameText bn)</span>
+<span class="lineno">  404 </span><span class="spaces">      </span><span class="istickedoff">Left _   -&gt; Nothing</span>
+<span class="lineno">  405 </span><span class="spaces">    </span><span class="istickedoff">pick (Just x) _ = Just x</span>
+<span class="lineno">  406 </span><span class="spaces">    </span><span class="istickedoff">pick Nothing y  = y</span></span>
+<span class="lineno">  407 </span>
+<span class="lineno">  408 </span>handoffMachine :: Maybe SessionMeta -&gt; Maybe MachineName -&gt; Maybe MachineName
+<span class="lineno">  409 </span><span class="decl"><span class="istickedoff">handoffMachine mParent mDefault = (mParent &gt;&gt;= smMachine) &lt;|&gt; mDefault</span></span>
+<span class="lineno">  410 </span>
+<span class="lineno">  411 </span>handoffRepoRegistry :: CloneDeps -&gt; AutonomyLevel -&gt; [Selectable] -&gt; Registry
+<span class="lineno">  412 </span><span class="decl"><span class="istickedoff">handoffRepoRegistry cloneDeps autonomy selectable =</span>
+<span class="lineno">  413 </span><span class="spaces">  </span><span class="istickedoff">mkRegistry [setupRepoOp <span class="nottickedoff">cloneDeps</span> autonomy <span class="nottickedoff">selectable</span>]</span></span>
+<span class="lineno">  414 </span>
+<span class="lineno">  415 </span>dispatchHandoffRepo
+<span class="lineno">  416 </span>  :: IndexedTranscriptHandle -&gt; Registry -&gt; UIOEnv -&gt; ToolTimeoutConfig
+<span class="lineno">  417 </span>  -&gt; AbortFlag -&gt; RepoSpec -&gt; Maybe Text -&gt; App ()
+<span class="lineno">  418 </span><span class="decl"><span class="istickedoff">dispatchHandoffRepo h reg uioEnv toolTimeout abortFlag repo mChannel = do</span>
+<span class="lineno">  419 </span><span class="spaces">  </span><span class="istickedoff">let input = object</span>
+<span class="lineno">  420 </span><span class="spaces">        </span><span class="istickedoff">([ &quot;url&quot; .= rsUrl repo ]</span>
+<span class="lineno">  421 </span><span class="spaces">         </span><span class="istickedoff">&lt;&gt; maybe <span class="nottickedoff">[]</span> (\b -&gt; [&quot;branch&quot; .= b]) (rsBranch repo))</span>
+<span class="lineno">  422 </span><span class="spaces">  </span><span class="istickedoff">res &lt;- dispatch reg h <span class="nottickedoff">localBackend</span> uioEnv toolTimeout abortFlag Nothing</span>
+<span class="lineno">  423 </span><span class="spaces">                    </span><span class="istickedoff">(OpName &quot;SETUP_REPO&quot;) input</span>
+<span class="lineno">  424 </span><span class="spaces">  </span><span class="istickedoff">case res of</span>
+<span class="lineno">  425 </span><span class="spaces">    </span><span class="istickedoff">Left dErr -&gt;</span>
+<span class="lineno">  426 </span><span class="spaces">      </span><span class="istickedoff">liftIO (globalLogIO <span class="nottickedoff">WarningS</span></span>
+<span class="lineno">  427 </span><span class="spaces">               </span><span class="istickedoff"><span class="nottickedoff">(ls (&quot;[handoff] SETUP_REPO dispatch failed for &quot; &lt;&gt; rsUrl repo</span></span>
+<span class="lineno">  428 </span><span class="spaces">                    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;: &quot; &lt;&gt; T.pack (show dErr)))</span>)</span>
+<span class="lineno">  429 </span><span class="spaces">    </span><span class="istickedoff">Right opRes -&gt;</span>
+<span class="lineno">  430 </span><span class="spaces">      </span><span class="istickedoff">liftIO (recordSetupRepoResult h (OpName &quot;SETUP_REPO&quot;) input opRes mChannel)</span></span>
+<span class="lineno">  431 </span>
+<span class="lineno">  432 </span>writeHandoffMeta
+<span class="lineno">  433 </span>  :: DelegationWorkerDeps -&gt; SessionId -&gt; AgentDef -&gt; Maybe RepoSpec -&gt; Maybe Text
+<span class="lineno">  434 </span>  -&gt; IO (Maybe RepoSpec)
+<span class="lineno">  435 </span><span class="decl"><span class="istickedoff">writeHandoffMeta deps childSid agentDef taskRepo mDescription = do</span>
+<span class="lineno">  436 </span><span class="spaces">  </span><span class="istickedoff">mParent &lt;- loadParentMeta deps</span>
+<span class="lineno">  437 </span><span class="spaces">  </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">  438 </span><span class="spaces">  </span><span class="istickedoff">let (provider, model) = case mParent of</span>
+<span class="lineno">  439 </span><span class="spaces">        </span><span class="istickedoff">Just pm -&gt; (smProvider pm, smModel pm)</span>
+<span class="lineno">  440 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">(&quot;unknown&quot;, &quot;unknown&quot;)</span></span>
+<span class="lineno">  441 </span><span class="spaces">      </span><span class="istickedoff">repo = handoffRepo (rsUrl &lt;$&gt; taskRepo) (taskRepo &gt;&gt;= rsBranch) mParent</span>
+<span class="lineno">  442 </span><span class="spaces">      </span><span class="istickedoff">agentName = let n = T.strip (adName agentDef)</span>
+<span class="lineno">  443 </span><span class="spaces">                  </span><span class="istickedoff">in if T.null n then Nothing else Just n</span>
+<span class="lineno">  444 </span><span class="spaces">  </span><span class="istickedoff">mDefault &lt;- case mParent &gt;&gt;= smMachine of</span>
+<span class="lineno">  445 </span><span class="spaces">    </span><span class="istickedoff">Just _  -&gt; <span class="nottickedoff">pure Nothing</span></span>
+<span class="lineno">  446 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; defaultMachineNow (dwdPaths deps)</span>
+<span class="lineno">  447 </span><span class="spaces">  </span><span class="istickedoff">saveSessionMeta (dwdPaths deps) SessionMeta</span>
+<span class="lineno">  448 </span><span class="spaces">    </span><span class="istickedoff">{ smId = childSid</span>
+<span class="lineno">  449 </span><span class="spaces">    </span><span class="istickedoff">, smProvider = provider</span>
+<span class="lineno">  450 </span><span class="spaces">    </span><span class="istickedoff">, smModel = model</span>
+<span class="lineno">  451 </span><span class="spaces">    </span><span class="istickedoff">, smChannel = &quot;agent&quot;</span>
+<span class="lineno">  452 </span><span class="spaces">    </span><span class="istickedoff">, smParent = Nothing</span>
+<span class="lineno">  453 </span><span class="spaces">    </span><span class="istickedoff">, smAgent = Just (adId agentDef)</span>
+<span class="lineno">  454 </span><span class="spaces">    </span><span class="istickedoff">, smSystemOverride = Nothing</span>
+<span class="lineno">  455 </span><span class="spaces">    </span><span class="istickedoff">, smAgentName = agentName</span>
+<span class="lineno">  456 </span><span class="spaces">    </span><span class="istickedoff">, smDescription = mDescription</span>
+<span class="lineno">  457 </span><span class="spaces">    </span><span class="istickedoff">, smSealFrontMatter = True</span>
+<span class="lineno">  458 </span><span class="spaces">    </span><span class="istickedoff">, smRepoUrl = rsUrl &lt;$&gt; repo</span>
+<span class="lineno">  459 </span><span class="spaces">    </span><span class="istickedoff">, smMachine = handoffMachine mParent mDefault</span>
+<span class="lineno">  460 </span><span class="spaces">    </span><span class="istickedoff">, smRepoBranch = repo &gt;&gt;= rsBranch</span>
+<span class="lineno">  461 </span><span class="spaces">    </span><span class="istickedoff">, smBranchedFrom = Nothing</span>
+<span class="lineno">  462 </span><span class="spaces">    </span><span class="istickedoff">-- The handoff names the agent this session runs; a repository it</span>
+<span class="lineno">  463 </span><span class="spaces">    </span><span class="istickedoff">-- clones must not replace it.</span>
+<span class="lineno">  464 </span><span class="spaces">    </span><span class="istickedoff">, smAgentChosen = True</span>
+<span class="lineno">  465 </span><span class="spaces">    </span><span class="istickedoff">, smModelChosen = True</span>
+<span class="lineno">  466 </span><span class="spaces">    </span><span class="istickedoff">, smCreatedAt = now</span>
+<span class="lineno">  467 </span><span class="spaces">    </span><span class="istickedoff">, smLastActive = now</span>
+<span class="lineno">  468 </span><span class="spaces">    </span><span class="istickedoff">}</span>
+<span class="lineno">  469 </span><span class="spaces">  </span><span class="istickedoff">pure repo</span></span>
+<span class="lineno">  470 </span>
+<span class="lineno">  471 </span>-- | Record a crashed child worker's failure on its own transcript and log.
+<span class="lineno">  472 </span>--
+<span class="lineno">  473 </span>-- Deliberately minimal: the child has no 'TurnDeps' here, so this writes the
+<span class="lineno">  474 </span>-- durable entry and the operator-log line itself rather than going through
+<span class="lineno">  475 </span>-- 'Seal.Core.TurnEngine.reportTurnFailure'. Every step is best-effort --
+<span class="lineno">  476 </span>-- reporting a failure must never take the worker down with it.
+<span class="lineno">  477 </span>reportChildFailure
+<span class="lineno">  478 </span>  :: IndexedTranscriptHandle -&gt; FilePath -&gt; SessionId -&gt; SomeException -&gt; IO ()
+<span class="lineno">  479 </span><span class="decl"><span class="istickedoff">reportChildFailure childHandle childDir childSid e = do</span>
+<span class="lineno">  480 </span><span class="spaces">  </span><span class="istickedoff">corr &lt;- mkCorrelationId</span>
+<span class="lineno">  481 </span><span class="spaces">  </span><span class="istickedoff">let failure = classify <span class="nottickedoff">Nothing</span> e corr</span>
+<span class="lineno">  482 </span><span class="spaces">  </span><span class="istickedoff">(do now &lt;- getCurrentTime</span>
+<span class="lineno">  483 </span><span class="spaces">      </span><span class="istickedoff">hid &lt;- newHarnessId</span>
+<span class="lineno">  484 </span><span class="spaces">      </span><span class="istickedoff">prior &lt;- itwReadConversation childHandle</span>
+<span class="lineno">  485 </span><span class="spaces">      </span><span class="istickedoff">let entry = EntryRecord</span>
+<span class="lineno">  486 </span><span class="spaces">            </span><span class="istickedoff">{ erId = harnessIdToText hid</span>
+<span class="lineno">  487 </span><span class="spaces">            </span><span class="istickedoff">, erTimestamp = now</span>
+<span class="lineno">  488 </span><span class="spaces">            </span><span class="istickedoff">, erKind = EKHarness</span>
+<span class="lineno">  489 </span><span class="spaces">            </span><span class="istickedoff">, erConvLen = 1</span>
+<span class="lineno">  490 </span><span class="spaces">            </span><span class="istickedoff">, erEnvelope = Nothing</span>
+<span class="lineno">  491 </span><span class="spaces">            </span><span class="istickedoff">, erUsage = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  492 </span><span class="spaces">            </span><span class="istickedoff">, erStop = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  493 </span><span class="spaces">            </span><span class="istickedoff">, erDurationMs = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  494 </span><span class="spaces">            </span><span class="istickedoff">, erHarness = Just &quot;turn-failure&quot;</span>
+<span class="lineno">  495 </span><span class="spaces">            </span><span class="istickedoff">, erCorrelation = Just (tfRef failure)</span>
+<span class="lineno">  496 </span><span class="spaces">            </span><span class="istickedoff">, erMeta = Map.fromList</span>
+<span class="lineno">  497 </span><span class="spaces">                </span><span class="istickedoff">[ (&quot;headline&quot;, String (tfHeadline failure))</span>
+<span class="lineno">  498 </span><span class="spaces">                </span><span class="istickedoff">, (&quot;failure&quot;, toJSON failure) ]</span>
+<span class="lineno">  499 </span><span class="spaces">            </span><span class="istickedoff">}</span>
+<span class="lineno">  500 </span><span class="spaces">      </span><span class="istickedoff">itwRecordAndAck childHandle</span>
+<span class="lineno">  501 </span><span class="spaces">        </span><span class="istickedoff">(IndexedTranscriptWrite (prior &lt;&gt; [renderForModel failure]) entry))</span>
+<span class="lineno">  502 </span><span class="spaces">    </span><span class="istickedoff">`catch` <span class="nottickedoff">\(_ :: SomeException) -&gt; pure ()</span></span>
+<span class="lineno">  503 </span><span class="spaces">  </span><span class="istickedoff">appendSessionLog (Just (childDir &lt;/&gt; &quot;seal.log&quot;))</span>
+<span class="lineno">  504 </span><span class="spaces">    </span><span class="istickedoff">&quot;ERROR&quot; (renderForLog failure &lt;&gt; &quot;; child=&quot; &lt;&gt; sessionIdText childSid)</span></span>
+<span class="lineno">  505 </span>
+<span class="lineno">  506 </span>
+<span class="lineno">  507 </span>defNamedProvider :: AgentDef -&gt; Maybe ChildProviderInfo
+<span class="lineno">  508 </span><span class="decl"><span class="istickedoff">defNamedProvider agentDef</span>
+<span class="lineno">  509 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">T.null label</span> = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  510 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>    = Just (ChildProviderInfo label Nothing Nothing)</span>
+<span class="lineno">  511 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  512 </span><span class="spaces">    </span><span class="istickedoff">label = T.strip (adProvider agentDef)</span></span>
+<span class="lineno">  513 </span>
+<span class="lineno">  514 </span>-- | Resolve a child's provider label + model, or explain why it cannot.
+<span class="lineno">  515 </span>--
+<span class="lineno">  516 </span>-- Replaces the old @fallbackMeta@ (issue #374), which supplied the hardcoded
+<span class="lineno">  517 </span>-- pair @provider = \&quot;ollama\&quot;@ / @model = \&quot;glm-5.2:cloud\&quot;@ whenever the
+<span class="lineno">  518 </span>-- parent's @session.json@ could not be read. That guess was invisible: a child
+<span class="lineno">  519 </span>-- would run a provider the operator never configured, with no error, no log
+<span class="lineno">  520 </span>-- line, and nothing in the notification saying so. Precedence is now explicit:
+<span class="lineno">  521 </span>--
+<span class="lineno">  522 </span>--   1. the def's own @provider@ / @model@ (a def may set either independently);
+<span class="lineno">  523 </span>--   2. the parent session meta field;
+<span class="lineno">  524 </span>--   3. the operator's CONFIG default (@[providers.&lt;label&gt;] default_model@,
+<span class="lineno">  525 </span>--      then @default_model@, then the implementation's default for that
+<span class="lineno">  526 </span>--      provider) — a configured choice, not one baked into the source tree.
+<span class="lineno">  527 </span>--
+<span class="lineno">  528 </span>-- When the parent meta is UNREADABLE and the def does not fully specify
+<span class="lineno">  529 </span>-- provider AND model, resolution FAILS with an error naming the exact file.
+<span class="lineno">  530 </span>-- A spawn that cannot know its lineage's provider must not guess: the guess is
+<span class="lineno">  531 </span>-- how children ended up attempting @glm-5.2:cloud@ on someone else's box.
+<span class="lineno">  532 </span>--
+<span class="lineno">  533 </span>-- The @FilePath@ is the parent's @session.json@ path, passed in (rather than
+<span class="lineno">  534 </span>-- recomputed here) so the error can name the file the operator should inspect
+<span class="lineno">  535 </span>-- and so tests can inject an arbitrary path.
+<span class="lineno">  536 </span>resolveChildProvider
+<span class="lineno">  537 </span>  :: RuntimeConfig
+<span class="lineno">  538 </span>  -&gt; FilePath
+<span class="lineno">  539 </span>  -&gt; Maybe SessionMeta
+<span class="lineno">  540 </span>  -&gt; AgentDef
+<span class="lineno">  541 </span>  -&gt; Either Text (Text, ModelId)
+<span class="lineno">  542 </span><span class="decl"><span class="istickedoff">resolveChildProvider cfg metaPath mParentMeta agentDef = do</span>
+<span class="lineno">  543 </span><span class="spaces">  </span><span class="istickedoff">provider &lt;- case providerCandidates of</span>
+<span class="lineno">  544 </span><span class="spaces">    </span><span class="istickedoff">(v : _) -&gt; Right v</span>
+<span class="lineno">  545 </span><span class="spaces">    </span><span class="istickedoff">[]      -&gt; Left (missingMeta &quot;provider&quot;</span>
+<span class="lineno">  546 </span><span class="spaces">                     </span><span class="istickedoff">&lt;&gt; noProviderDefaultSuffix)</span>
+<span class="lineno">  547 </span><span class="spaces">  </span><span class="istickedoff">model &lt;- case modelCandidates provider of</span>
+<span class="lineno">  548 </span><span class="spaces">    </span><span class="istickedoff">(v : _) -&gt; Right (ModelId v)</span>
+<span class="lineno">  549 </span><span class="spaces">    </span><span class="istickedoff">[]      -&gt; <span class="nottickedoff">Left (missingMeta &quot;model&quot;</span></span>
+<span class="lineno">  550 </span><span class="spaces">                     </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; noModelDefaultSuffix)</span></span>
+<span class="lineno">  551 </span><span class="spaces">  </span><span class="istickedoff">pure (provider, model)</span>
+<span class="lineno">  552 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  553 </span><span class="spaces">    </span><span class="istickedoff">defProvider = T.strip (adProvider agentDef)</span>
+<span class="lineno">  554 </span><span class="spaces">    </span><span class="istickedoff">defModel = let ModelId m = adModel agentDef in T.strip m</span>
+<span class="lineno">  555 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  556 </span><span class="spaces">    </span><span class="istickedoff">metaProvider = maybe <span class="nottickedoff">&quot;&quot;</span> (T.strip . smProvider) mParentMeta</span>
+<span class="lineno">  557 </span><span class="spaces">    </span><span class="istickedoff">metaModel    = maybe <span class="nottickedoff">&quot;&quot;</span> (T.strip . smModel) mParentMeta</span>
+<span class="lineno">  558 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  559 </span><span class="spaces">    </span><span class="istickedoff">-- Ordered, blank-dropped candidates: &quot;absent&quot; and &quot;explicitly blank&quot; are</span>
+<span class="lineno">  560 </span><span class="spaces">    </span><span class="istickedoff">-- the same thing here (a def with no override).</span>
+<span class="lineno">  561 </span><span class="spaces">    </span><span class="istickedoff">-- Issue #374: when the parent meta is UNREADABLE (not merely blank), a</span>
+<span class="lineno">  562 </span><span class="spaces">    </span><span class="istickedoff">-- config default must not be used to paper over it. The def's own provider</span>
+<span class="lineno">  563 </span><span class="spaces">    </span><span class="istickedoff">-- is a deliberate choice and stands; otherwise the spawn fails and names</span>
+<span class="lineno">  564 </span><span class="spaces">    </span><span class="istickedoff">-- the file. Otherwise a corrupt session.json would silently route the</span>
+<span class="lineno">  565 </span><span class="spaces">    </span><span class="istickedoff">-- child to a provider its lineage never had — the exact masking that made</span>
+<span class="lineno">  566 </span><span class="spaces">    </span><span class="istickedoff">-- the old hardcoded fallback so hard to diagnose.</span>
+<span class="lineno">  567 </span><span class="spaces">    </span><span class="istickedoff">providerCandidates</span>
+<span class="lineno">  568 </span><span class="spaces">      </span><span class="istickedoff">| Nothing &lt;- mParentMeta = nonEmpty [ defProvider ]</span>
+<span class="lineno">  569 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>              = nonEmpty</span>
+<span class="lineno">  570 </span><span class="spaces">          </span><span class="istickedoff">[ defProvider</span>
+<span class="lineno">  571 </span><span class="spaces">          </span><span class="istickedoff">, metaProvider</span>
+<span class="lineno">  572 </span><span class="spaces">          </span><span class="istickedoff">, maybe &quot;&quot; T.strip (rcDefaultProvider cfg)</span>
+<span class="lineno">  573 </span><span class="spaces">          </span><span class="istickedoff">]</span>
+<span class="lineno">  574 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  575 </span><span class="spaces">    </span><span class="istickedoff">modelCandidates provider</span>
+<span class="lineno">  576 </span><span class="spaces">      </span><span class="istickedoff">| Nothing &lt;- mParentMeta = nonEmpty [ defModel ]</span>
+<span class="lineno">  577 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>              = nonEmpty</span>
+<span class="lineno">  578 </span><span class="spaces">          </span><span class="istickedoff">[ defModel</span>
+<span class="lineno">  579 </span><span class="spaces">          </span><span class="istickedoff">, metaModel</span>
+<span class="lineno">  580 </span><span class="spaces">          </span><span class="istickedoff">, maybe &quot;&quot; <span class="nottickedoff">T.strip</span> (providerDefaultModel cfg provider)</span>
+<span class="lineno">  581 </span><span class="spaces">          </span><span class="istickedoff">, maybe <span class="nottickedoff">&quot;&quot;</span> T.strip (rcDefaultModel cfg)</span>
+<span class="lineno">  582 </span><span class="spaces">          </span><span class="istickedoff">, <span class="nottickedoff">let ModelId m = resolveDefaultModelForName cfg provider in m</span></span>
+<span class="lineno">  583 </span><span class="spaces">          </span><span class="istickedoff">]</span>
+<span class="lineno">  584 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  585 </span><span class="spaces">    </span><span class="istickedoff">missingMeta what</span>
+<span class="lineno">  586 </span><span class="spaces">      </span><span class="istickedoff">| Nothing &lt;- mParentMeta =</span>
+<span class="lineno">  587 </span><span class="spaces">          </span><span class="istickedoff">&quot;cannot resolve child provider: parent session meta unreadable (&quot;</span>
+<span class="lineno">  588 </span><span class="spaces">            </span><span class="istickedoff">&lt;&gt; T.pack metaPath &lt;&gt; &quot;) and the agent def specifies no &quot; &lt;&gt; what</span>
+<span class="lineno">  589 </span><span class="spaces">            </span><span class="istickedoff">&lt;&gt; &quot;. Fix the file, or set &quot; &lt;&gt; what &lt;&gt; &quot; on the def.&quot;</span>
+<span class="lineno">  590 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  591 </span><span class="spaces">          </span><span class="istickedoff">&quot;cannot resolve child provider: no &quot; &lt;&gt; what &lt;&gt; &quot; on the agent def,&quot;</span>
+<span class="lineno">  592 </span><span class="spaces">            </span><span class="istickedoff">&lt;&gt; &quot; the parent session meta (&quot; &lt;&gt; T.pack metaPath &lt;&gt; &quot;),&quot;</span>
+<span class="lineno">  593 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  594 </span><span class="spaces">    </span><span class="istickedoff">noProviderDefaultSuffix</span>
+<span class="lineno">  595 </span><span class="spaces">      </span><span class="istickedoff">| Nothing &lt;- mParentMeta = &quot;&quot;</span>
+<span class="lineno">  596 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = &quot; and no default_provider is configured.&quot;</span>
+<span class="lineno">  597 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">noModelDefaultSuffix</span></span>
+<span class="lineno">  598 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">| Nothing &lt;- mParentMeta = &quot;&quot;</span></span>
+<span class="lineno">  599 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">| otherwise = &quot; and no default_model is configured.&quot;</span></span>
+<span class="lineno">  600 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  601 </span><span class="spaces">    </span><span class="istickedoff">nonEmpty = filter (not . T.null)</span></span>
+<span class="lineno">  602 </span>
+<span class="lineno">  603 </span>writeSpawnRecord
+<span class="lineno">  604 </span>  :: DelegationWorkerDeps -&gt; FilePath -&gt; AgentDef -&gt; ChildTask -&gt; SessionId -&gt; Int
+<span class="lineno">  605 </span>  -&gt; IO ()
+<span class="lineno">  606 </span><span class="decl"><span class="istickedoff">writeSpawnRecord deps childDir agentDef task childSid depth = do</span>
+<span class="lineno">  607 </span><span class="spaces">  </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">  608 </span><span class="spaces">  </span><span class="istickedoff">let mLabel = defNamedProvider agentDef</span>
+<span class="lineno">  609 </span><span class="spaces">  </span><span class="istickedoff">writeAgentRecord childDir AgentRecord</span>
+<span class="lineno">  610 </span><span class="spaces">    </span><span class="istickedoff">{ arAgent         = agentDefIdText (adId agentDef)</span>
+<span class="lineno">  611 </span><span class="spaces">    </span><span class="istickedoff">, arParentSession = dwdParentSid deps</span>
+<span class="lineno">  612 </span><span class="spaces">    </span><span class="istickedoff">, arChildSession  = childSid</span>
+<span class="lineno">  613 </span><span class="spaces">    </span><span class="istickedoff">, arProvider      = cpiLabel &lt;$&gt; mLabel</span>
+<span class="lineno">  614 </span><span class="spaces">    </span><span class="istickedoff">, arModel         = modelOf agentDef</span>
+<span class="lineno">  615 </span><span class="spaces">    </span><span class="istickedoff">, arDepth         = depth</span>
+<span class="lineno">  616 </span><span class="spaces">    </span><span class="istickedoff">, arStartedAt     = now</span>
+<span class="lineno">  617 </span><span class="spaces">    </span><span class="istickedoff">, arEndedAt       = Nothing</span>
+<span class="lineno">  618 </span><span class="spaces">    </span><span class="istickedoff">, arState         = AgentRunning</span>
+<span class="lineno">  619 </span><span class="spaces">    </span><span class="istickedoff">, arCause         = Nothing</span>
+<span class="lineno">  620 </span><span class="spaces">    </span><span class="istickedoff">, arActivity      = Nothing</span>
+<span class="lineno">  621 </span><span class="spaces">    </span><span class="istickedoff">, arGoal          = nonEmpty (ctGoal task)</span>
+<span class="lineno">  622 </span><span class="spaces">    </span><span class="istickedoff">, arContext       = ctContext task &gt;&gt;= <span class="nottickedoff">nonEmpty</span></span>
+<span class="lineno">  623 </span><span class="spaces">    </span><span class="istickedoff">, arNotify        = Just (ctNotify task)</span>
+<span class="lineno">  624 </span><span class="spaces">    </span><span class="istickedoff">}</span>
+<span class="lineno">  625 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  626 </span><span class="spaces">    </span><span class="istickedoff">modelOf d = let ModelId m = adModel d in if <span class="tickonlyfalse">T.null m</span> then <span class="nottickedoff">Nothing</span> else Just m</span>
+<span class="lineno">  627 </span><span class="spaces">    </span><span class="istickedoff">nonEmpty t = if <span class="tickonlyfalse">T.null (T.strip t)</span> then <span class="nottickedoff">Nothing</span> else Just t</span></span>
+<span class="lineno">  628 </span>
+<span class="lineno">  629 </span>updateActivity :: DelegationWorkerDeps -&gt; FilePath -&gt; AgentDef -&gt; SessionId -&gt; Activity -&gt; IO ()
+<span class="lineno">  630 </span><span class="decl"><span class="istickedoff">updateActivity _deps childDir _agentDef _childSid activity = do</span>
+<span class="lineno">  631 </span><span class="spaces">  </span><span class="istickedoff">mRec &lt;- readAgentRecord childDir</span>
+<span class="lineno">  632 </span><span class="spaces">  </span><span class="istickedoff">case mRec of</span>
+<span class="lineno">  633 </span><span class="spaces">    </span><span class="istickedoff">Just rec</span>
+<span class="lineno">  634 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">arState rec == AgentRunning</span></span>
+<span class="lineno">  635 </span><span class="spaces">      </span><span class="istickedoff">, arActivity rec /= Just activity -&gt;</span>
+<span class="lineno">  636 </span><span class="spaces">          </span><span class="istickedoff">writeAgentRecord childDir rec { arActivity = Just activity }</span>
+<span class="lineno">  637 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; pure <span class="nottickedoff">()</span></span></span>
+<span class="lineno">  638 </span>
+<span class="lineno">  639 </span>toolActivity :: OpName -&gt; Value -&gt; Activity
+<span class="lineno">  640 </span><span class="decl"><span class="istickedoff">toolActivity (OpName name) input =</span>
+<span class="lineno">  641 </span><span class="spaces">  </span><span class="istickedoff">Activity { aTool = name, aLine = clipLine (tellingInput input) }</span>
+<span class="lineno">  642 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  643 </span><span class="spaces">    </span><span class="istickedoff">clipLine t =</span>
+<span class="lineno">  644 </span><span class="spaces">      </span><span class="istickedoff">let flat = T.unwords (T.words t)</span>
+<span class="lineno">  645 </span><span class="spaces">      </span><span class="istickedoff">in if <span class="tickonlyfalse">T.length flat &gt; 100</span> then <span class="nottickedoff">T.take 99 flat &lt;&gt; &quot;…&quot;</span> else flat</span></span>
+<span class="lineno">  646 </span>
+<span class="lineno">  647 </span>tellingInput :: Value -&gt; Text
+<span class="lineno">  648 </span><span class="decl"><span class="istickedoff">tellingInput (Object o) =</span>
+<span class="lineno">  649 </span><span class="spaces">  </span><span class="istickedoff">fromMaybe &quot;&quot; $ listToMaybe</span>
+<span class="lineno">  650 </span><span class="spaces">    </span><span class="istickedoff">[ t</span>
+<span class="lineno">  651 </span><span class="spaces">    </span><span class="istickedoff">| k &lt;- [&quot;command&quot;, &quot;cmd&quot;, &quot;binary&quot;, &quot;file_path&quot;, &quot;path&quot;, &quot;pattern&quot;</span>
+<span class="lineno">  652 </span><span class="spaces">           </span><span class="istickedoff">, &quot;query&quot;, &quot;url&quot;, &quot;question&quot;, &quot;action&quot;, &quot;name&quot;, &quot;id&quot;]</span>
+<span class="lineno">  653 </span><span class="spaces">    </span><span class="istickedoff">, Just (String t) &lt;- [KeyMap.lookup (Key.fromText k) o]</span>
+<span class="lineno">  654 </span><span class="spaces">    </span><span class="istickedoff">, <span class="tickonlytrue">not (T.null t)</span></span>
+<span class="lineno">  655 </span><span class="spaces">    </span><span class="istickedoff">]</span>
+<span class="lineno">  656 </span><span class="spaces"></span><span class="istickedoff">tellingInput _ = &quot;&quot;</span></span>
+<span class="lineno">  657 </span>
+
+</pre>
+</body>
+</html>

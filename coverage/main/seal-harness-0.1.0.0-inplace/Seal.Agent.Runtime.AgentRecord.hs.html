@@ -1,0 +1,230 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>{-# LANGUAGE DeriveGeneric #-}
+<span class="lineno">    3 </span>{-# LANGUAGE LambdaCase #-}
+<span class="lineno">    4 </span>module Seal.Agent.Runtime.AgentRecord
+<span class="lineno">    5 </span>  ( AgentRecord (..)
+<span class="lineno">    6 </span>  , AgentState (..)
+<span class="lineno">    7 </span>  , Activity (..)
+<span class="lineno">    8 </span>  , readAgentRecord
+<span class="lineno">    9 </span>  , writeAgentRecord
+<span class="lineno">   10 </span>  , settleAgentRecord
+<span class="lineno">   11 </span>  , activityOf
+<span class="lineno">   12 </span>  , settleRunRecord
+<span class="lineno">   13 </span>  , readPeer
+<span class="lineno">   14 </span>  ) where
+<span class="lineno">   15 </span>
+<span class="lineno">   16 </span>import Data.Aeson
+<span class="lineno">   17 </span>  ( FromJSON (..), ToJSON (..), object, withObject, withText, (.:), (.:?), (.!=), (.=) )
+<span class="lineno">   18 </span>import Data.Text (Text)
+<span class="lineno">   19 </span>import GHC.Generics (Generic)
+<span class="lineno">   20 </span>import Data.Time (UTCTime, getCurrentTime)
+<span class="lineno">   21 </span>import Control.Exception (SomeException, catch, evaluate)
+<span class="lineno">   22 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   23 </span>import System.Directory (doesFileExist)
+<span class="lineno">   24 </span>import System.FilePath ((&lt;/&gt;))
+<span class="lineno">   25 </span>
+<span class="lineno">   26 </span>import Seal.Agent.Runtime.Delegation (ChildExitReason (..), ChildStatus (..))
+<span class="lineno">   27 </span>import Seal.Config.Paths (SealPaths, sessionDir)
+<span class="lineno">   28 </span>import Seal.Core.Types (SessionId, mkSystemSessionId, sessionIdText)
+<span class="lineno">   29 </span>import Seal.Session.Store (writeJsonFileAtomic)
+<span class="lineno">   30 </span>import Seal.Util.StrictIO (decodeFileStrict)
+<span class="lineno">   31 </span>
+<span class="lineno">   32 </span>data AgentState
+<span class="lineno">   33 </span>  = AgentStarting
+<span class="lineno">   34 </span>  | AgentRunning
+<span class="lineno">   35 </span>  | AgentDone
+<span class="lineno">   36 </span>  | AgentFailed
+<span class="lineno">   37 </span>  | AgentStopped
+<span class="lineno">   38 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">   39 </span>
+<span class="lineno">   40 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON AgentState</span></span></span></span></span></span></span></span> where
+<span class="lineno">   41 </span>  <span class="decl"><span class="istickedoff">toJSON = \case</span>
+<span class="lineno">   42 </span><span class="spaces">    </span><span class="istickedoff">AgentStarting -&gt; <span class="nottickedoff">&quot;starting&quot;</span></span>
+<span class="lineno">   43 </span><span class="spaces">    </span><span class="istickedoff">AgentRunning  -&gt; &quot;running&quot;</span>
+<span class="lineno">   44 </span><span class="spaces">    </span><span class="istickedoff">AgentDone     -&gt; &quot;done&quot;</span>
+<span class="lineno">   45 </span><span class="spaces">    </span><span class="istickedoff">AgentFailed   -&gt; &quot;failed&quot;</span>
+<span class="lineno">   46 </span><span class="spaces">    </span><span class="istickedoff">AgentStopped  -&gt; <span class="nottickedoff">&quot;stopped&quot;</span></span></span>
+<span class="lineno">   47 </span>
+<span class="lineno">   48 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON AgentState</span></span></span></span> where
+<span class="lineno">   49 </span>  <span class="decl"><span class="istickedoff">parseJSON = withText <span class="nottickedoff">&quot;AgentState&quot;</span> $ \case</span>
+<span class="lineno">   50 </span><span class="spaces">    </span><span class="istickedoff">&quot;starting&quot; -&gt; <span class="nottickedoff">pure AgentStarting</span></span>
+<span class="lineno">   51 </span><span class="spaces">    </span><span class="istickedoff">&quot;running&quot;  -&gt; pure AgentRunning</span>
+<span class="lineno">   52 </span><span class="spaces">    </span><span class="istickedoff">&quot;done&quot;     -&gt; pure AgentDone</span>
+<span class="lineno">   53 </span><span class="spaces">    </span><span class="istickedoff">&quot;failed&quot;   -&gt; pure AgentFailed</span>
+<span class="lineno">   54 </span><span class="spaces">    </span><span class="istickedoff">&quot;stopped&quot;  -&gt; <span class="nottickedoff">pure AgentStopped</span></span>
+<span class="lineno">   55 </span><span class="spaces">    </span><span class="istickedoff">other      -&gt; <span class="nottickedoff">fail (&quot;unknown AgentState: &quot; &lt;&gt; show other)</span></span></span>
+<span class="lineno">   56 </span>
+<span class="lineno">   57 </span>data Activity = Activity
+<span class="lineno">   58 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">aTool</span></span></span> :: !Text
+<span class="lineno">   59 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">aLine</span></span></span> :: !Text
+<span class="lineno">   60 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">   61 </span>
+<span class="lineno">   62 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON Activity</span></span></span></span></span></span></span></span> where
+<span class="lineno">   63 </span>  <span class="decl"><span class="istickedoff">toJSON a = object [ &quot;tool&quot; .= aTool a, &quot;line&quot; .= aLine a ]</span></span>
+<span class="lineno">   64 </span>
+<span class="lineno">   65 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON Activity</span></span></span></span> where
+<span class="lineno">   66 </span>  <span class="decl"><span class="istickedoff">parseJSON = withObject <span class="nottickedoff">&quot;Activity&quot;</span> $ \o -&gt; Activity</span>
+<span class="lineno">   67 </span><span class="spaces">    </span><span class="istickedoff">&lt;$&gt; o .: &quot;tool&quot; &lt;*&gt; o .: &quot;line&quot;</span></span>
+<span class="lineno">   68 </span>
+<span class="lineno">   69 </span>data AgentRecord = AgentRecord
+<span class="lineno">   70 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">arAgent</span></span></span>         :: !Text
+<span class="lineno">   71 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arParentSession</span></span></span> :: !SessionId
+<span class="lineno">   72 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arChildSession</span></span></span>  :: !SessionId
+<span class="lineno">   73 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arProvider</span></span></span>      :: !(Maybe Text)
+<span class="lineno">   74 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arModel</span></span></span>         :: !(Maybe Text)
+<span class="lineno">   75 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arDepth</span></span></span>         :: !Int
+<span class="lineno">   76 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arStartedAt</span></span></span>     :: !UTCTime
+<span class="lineno">   77 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arEndedAt</span></span></span>       :: !(Maybe UTCTime)
+<span class="lineno">   78 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arState</span></span></span>         :: !AgentState
+<span class="lineno">   79 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arCause</span></span></span>         :: !(Maybe Text)
+<span class="lineno">   80 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arActivity</span></span></span>      :: !(Maybe Activity)
+<span class="lineno">   81 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arGoal</span></span></span>          :: !(Maybe Text)
+<span class="lineno">   82 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arContext</span></span></span>       :: !(Maybe Text)
+<span class="lineno">   83 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arNotify</span></span></span>        :: !(Maybe Bool)
+<span class="lineno">   84 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">   85 </span>
+<span class="lineno">   86 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON AgentRecord</span></span></span></span></span></span></span></span> where
+<span class="lineno">   87 </span>  <span class="decl"><span class="istickedoff">toJSON r = object</span>
+<span class="lineno">   88 </span><span class="spaces">    </span><span class="istickedoff">[ &quot;agent&quot;          .= arAgent r</span>
+<span class="lineno">   89 </span><span class="spaces">    </span><span class="istickedoff">, &quot;parentSession&quot;  .= sessionIdText (arParentSession r)</span>
+<span class="lineno">   90 </span><span class="spaces">    </span><span class="istickedoff">, &quot;childSession&quot;   .= sessionIdText (arChildSession r)</span>
+<span class="lineno">   91 </span><span class="spaces">    </span><span class="istickedoff">, &quot;provider&quot;       .= arProvider r</span>
+<span class="lineno">   92 </span><span class="spaces">    </span><span class="istickedoff">, &quot;model&quot;          .= arModel r</span>
+<span class="lineno">   93 </span><span class="spaces">    </span><span class="istickedoff">, &quot;depth&quot;          .= arDepth r</span>
+<span class="lineno">   94 </span><span class="spaces">    </span><span class="istickedoff">, &quot;startedAt&quot;      .= arStartedAt r</span>
+<span class="lineno">   95 </span><span class="spaces">    </span><span class="istickedoff">, &quot;endedAt&quot;        .= arEndedAt r</span>
+<span class="lineno">   96 </span><span class="spaces">    </span><span class="istickedoff">, &quot;state&quot;          .= arState r</span>
+<span class="lineno">   97 </span><span class="spaces">    </span><span class="istickedoff">, &quot;cause&quot;          .= arCause r</span>
+<span class="lineno">   98 </span><span class="spaces">    </span><span class="istickedoff">, &quot;activity&quot;       .= arActivity r</span>
+<span class="lineno">   99 </span><span class="spaces">    </span><span class="istickedoff">, &quot;goal&quot;           .= arGoal r</span>
+<span class="lineno">  100 </span><span class="spaces">    </span><span class="istickedoff">, &quot;context&quot;        .= arContext r</span>
+<span class="lineno">  101 </span><span class="spaces">    </span><span class="istickedoff">, &quot;notify&quot;         .= arNotify r</span>
+<span class="lineno">  102 </span><span class="spaces">    </span><span class="istickedoff">]</span></span>
+<span class="lineno">  103 </span>
+<span class="lineno">  104 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON AgentRecord</span></span></span></span> where
+<span class="lineno">  105 </span>  <span class="decl"><span class="istickedoff">parseJSON = withObject <span class="nottickedoff">&quot;AgentRecord&quot;</span> $ \o -&gt; AgentRecord</span>
+<span class="lineno">  106 </span><span class="spaces">    </span><span class="istickedoff">&lt;$&gt; o .:  &quot;agent&quot;</span>
+<span class="lineno">  107 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; fmap mkSystemSessionId (o .: &quot;parentSession&quot;)</span>
+<span class="lineno">  108 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; fmap mkSystemSessionId (o .: &quot;childSession&quot;)</span>
+<span class="lineno">  109 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;provider&quot;</span>
+<span class="lineno">  110 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;model&quot;</span>
+<span class="lineno">  111 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;depth&quot; .!= <span class="nottickedoff">0</span></span>
+<span class="lineno">  112 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:  &quot;startedAt&quot;</span>
+<span class="lineno">  113 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;endedAt&quot;</span>
+<span class="lineno">  114 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;state&quot; .!= AgentRunning</span>
+<span class="lineno">  115 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;cause&quot;</span>
+<span class="lineno">  116 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;activity&quot;</span>
+<span class="lineno">  117 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;goal&quot;</span>
+<span class="lineno">  118 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;context&quot;</span>
+<span class="lineno">  119 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;notify&quot;</span></span>
+<span class="lineno">  120 </span>
+<span class="lineno">  121 </span>agentRecordPath :: FilePath -&gt; FilePath
+<span class="lineno">  122 </span><span class="decl"><span class="istickedoff">agentRecordPath dir = dir &lt;/&gt; &quot;agent.json&quot;</span></span>
+<span class="lineno">  123 </span>
+<span class="lineno">  124 </span>readAgentRecord :: FilePath -&gt; IO (Maybe AgentRecord)
+<span class="lineno">  125 </span><span class="decl"><span class="istickedoff">readAgentRecord dir = do</span>
+<span class="lineno">  126 </span><span class="spaces">  </span><span class="istickedoff">let path = agentRecordPath dir</span>
+<span class="lineno">  127 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist path</span>
+<span class="lineno">  128 </span><span class="spaces">  </span><span class="istickedoff">if exists then decodeFileStrict path else pure Nothing</span></span>
+<span class="lineno">  129 </span>
+<span class="lineno">  130 </span>-- | The originator of a handoff peer, and whether it wants notices.
+<span class="lineno">  131 </span>--
+<span class="lineno">  132 </span>-- 'Nothing' means this session is not a handoff peer: only a peer has
+<span class="lineno">  133 </span>-- @sessions\/\&lt;sid\&gt;\/agent.json@ (a nested child's record lives under
+<span class="lineno">  134 </span>-- @\&lt;parent\&gt;\/agents\/\&lt;child\&gt;@, and an ordinary top-level session has
+<span class="lineno">  135 </span>-- none). @Just (originator, notify)@ means notify the originator when this
+<span class="lineno">  136 </span>-- peer stops thinking; @False@ is the handoff's @notify=false@, which is
+<span class="lineno">  137 </span>-- silenced for the peer's whole life.
+<span class="lineno">  138 </span>--
+<span class="lineno">  139 </span>-- Every failure — a missing file, a corrupt one, a record whose ids do not
+<span class="lineno">  140 </span>-- parse — is 'Nothing': a read that could not answer must never throw out of
+<span class="lineno">  141 </span>-- a turn's cleanup, and the safe answer is &quot;not a peer&quot;.
+<span class="lineno">  142 </span>readPeer :: SealPaths -&gt; SessionId -&gt; IO (Maybe (SessionId, Bool))
+<span class="lineno">  143 </span><span class="decl"><span class="istickedoff">readPeer paths sid =</span>
+<span class="lineno">  144 </span><span class="spaces">  </span><span class="istickedoff">(do rec &lt;- readAgentRecord (sessionDir paths sid)</span>
+<span class="lineno">  145 </span><span class="spaces">      </span><span class="istickedoff">case rec of</span>
+<span class="lineno">  146 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; pure Nothing</span>
+<span class="lineno">  147 </span><span class="spaces">        </span><span class="istickedoff">Just r  -&gt; do</span>
+<span class="lineno">  148 </span><span class="spaces">          </span><span class="istickedoff">let pair = (arParentSession r, fromMaybe True (arNotify r))</span>
+<span class="lineno">  149 </span><span class="spaces">          </span><span class="istickedoff">_ &lt;- evaluate (fst pair)</span>
+<span class="lineno">  150 </span><span class="spaces">          </span><span class="istickedoff">_ &lt;- evaluate (snd pair)</span>
+<span class="lineno">  151 </span><span class="spaces">          </span><span class="istickedoff">pure (Just pair))</span>
+<span class="lineno">  152 </span><span class="spaces">    </span><span class="istickedoff">`catch` \(_ :: SomeException) -&gt; pure Nothing</span></span>
+<span class="lineno">  153 </span>
+<span class="lineno">  154 </span>writeAgentRecord :: FilePath -&gt; AgentRecord -&gt; IO ()
+<span class="lineno">  155 </span><span class="decl"><span class="istickedoff">writeAgentRecord dir incoming = do</span>
+<span class="lineno">  156 </span><span class="spaces">  </span><span class="istickedoff">-- A record that has already ended is never un-settled. Enforcing this at the</span>
+<span class="lineno">  157 </span><span class="spaces">  </span><span class="istickedoff">-- write rather than in one caller means no path can resurrect a finished run:</span>
+<span class="lineno">  158 </span><span class="spaces">  </span><span class="istickedoff">-- a late tool-activity write from the worker must not flip a settled run back</span>
+<span class="lineno">  159 </span><span class="spaces">  </span><span class="istickedoff">-- to running.</span>
+<span class="lineno">  160 </span><span class="spaces">  </span><span class="istickedoff">existing &lt;- readAgentRecord dir</span>
+<span class="lineno">  161 </span><span class="spaces">  </span><span class="istickedoff">let rec = case (existing, arEndedAt incoming) of</span>
+<span class="lineno">  162 </span><span class="spaces">        </span><span class="istickedoff">(Just old, Nothing) | Just _ &lt;- arEndedAt old -&gt; old</span>
+<span class="lineno">  163 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; incoming</span>
+<span class="lineno">  164 </span><span class="spaces">  </span><span class="istickedoff">writeJsonFileAtomic (agentRecordPath dir) rec</span></span>
+<span class="lineno">  165 </span>
+<span class="lineno">  166 </span>settleAgentRecord :: AgentRecord -&gt; AgentState -&gt; Maybe Text -&gt; UTCTime -&gt; AgentRecord
+<span class="lineno">  167 </span><span class="decl"><span class="istickedoff">settleAgentRecord rec state cause now</span>
+<span class="lineno">  168 </span><span class="spaces">  </span><span class="istickedoff">| Just _ &lt;- arEndedAt rec = <span class="nottickedoff">rec</span></span>
+<span class="lineno">  169 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = rec</span>
+<span class="lineno">  170 </span><span class="spaces">      </span><span class="istickedoff">{ arState = state</span>
+<span class="lineno">  171 </span><span class="spaces">      </span><span class="istickedoff">, arCause = cause</span>
+<span class="lineno">  172 </span><span class="spaces">      </span><span class="istickedoff">, arEndedAt = Just now</span>
+<span class="lineno">  173 </span><span class="spaces">      </span><span class="istickedoff">, arActivity = Nothing</span>
+<span class="lineno">  174 </span><span class="spaces">      </span><span class="istickedoff">}</span></span>
+<span class="lineno">  175 </span>
+<span class="lineno">  176 </span>activityOf :: AgentRecord -&gt; Maybe Activity
+<span class="lineno">  177 </span><span class="decl"><span class="nottickedoff">activityOf rec = case arState rec of</span>
+<span class="lineno">  178 </span><span class="spaces">  </span><span class="nottickedoff">AgentRunning -&gt; arActivity rec</span>
+<span class="lineno">  179 </span><span class="spaces">  </span><span class="nottickedoff">_            -&gt; Nothing</span></span>
+<span class="lineno">  180 </span>
+<span class="lineno">  181 </span>settleRunRecord
+<span class="lineno">  182 </span>  :: FilePath
+<span class="lineno">  183 </span>  -&gt; ChildStatus
+<span class="lineno">  184 </span>  -&gt; ChildExitReason
+<span class="lineno">  185 </span>  -&gt; IO ()
+<span class="lineno">  186 </span><span class="decl"><span class="istickedoff">settleRunRecord dir status exitReason = do</span>
+<span class="lineno">  187 </span><span class="spaces">  </span><span class="istickedoff">mRec &lt;- readAgentRecord dir</span>
+<span class="lineno">  188 </span><span class="spaces">  </span><span class="istickedoff">case mRec of</span>
+<span class="lineno">  189 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  190 </span><span class="spaces">    </span><span class="istickedoff">Just rec -&gt; do</span>
+<span class="lineno">  191 </span><span class="spaces">      </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">  192 </span><span class="spaces">      </span><span class="istickedoff">writeAgentRecord dir</span>
+<span class="lineno">  193 </span><span class="spaces">        </span><span class="istickedoff">(settleAgentRecord rec (stateFor status) (causeFor exitReason) now)</span>
+<span class="lineno">  194 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  195 </span><span class="spaces">    </span><span class="istickedoff">stateFor = \case</span>
+<span class="lineno">  196 </span><span class="spaces">      </span><span class="istickedoff">CsCompleted   -&gt; AgentDone</span>
+<span class="lineno">  197 </span><span class="spaces">      </span><span class="istickedoff">CsFailed      -&gt; AgentFailed</span>
+<span class="lineno">  198 </span><span class="spaces">      </span><span class="istickedoff">CsTimeout     -&gt; <span class="nottickedoff">AgentFailed</span></span>
+<span class="lineno">  199 </span><span class="spaces">      </span><span class="istickedoff">CsError       -&gt; <span class="nottickedoff">AgentFailed</span></span>
+<span class="lineno">  200 </span><span class="spaces">      </span><span class="istickedoff">CsInterrupted -&gt; <span class="nottickedoff">AgentStopped</span></span>
+<span class="lineno">  201 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  202 </span><span class="spaces">    </span><span class="istickedoff">causeFor = \case</span>
+<span class="lineno">  203 </span><span class="spaces">      </span><span class="istickedoff">CerCompleted     -&gt; Nothing</span>
+<span class="lineno">  204 </span><span class="spaces">      </span><span class="istickedoff">CerError         -&gt; <span class="nottickedoff">Just &quot;provider-error&quot;</span></span>
+<span class="lineno">  205 </span><span class="spaces">      </span><span class="istickedoff">CerTimeout       -&gt; <span class="nottickedoff">Just &quot;timeout&quot;</span></span>
+<span class="lineno">  206 </span><span class="spaces">      </span><span class="istickedoff">CerInterrupted   -&gt; <span class="nottickedoff">Just &quot;interrupted&quot;</span></span>
+<span class="lineno">  207 </span><span class="spaces">      </span><span class="istickedoff">CerMaxIterations -&gt; Just &quot;max-iterations&quot;</span></span>
+
+</pre>
+</body>
+</html>

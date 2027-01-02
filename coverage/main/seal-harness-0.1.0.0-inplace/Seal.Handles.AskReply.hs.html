@@ -1,0 +1,547 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Handles.AskReply
+<span class="lineno">    3 </span>  ( AskReplyStore
+<span class="lineno">    4 </span>  , AskId (..)
+<span class="lineno">    5 </span>  , askIdText
+<span class="lineno">    6 </span>  , parseAskId
+<span class="lineno">    7 </span>  , PendingAsk (..)
+<span class="lineno">    8 </span>  , AskOutcome (..)
+<span class="lineno">    9 </span>  , AskReply (..)
+<span class="lineno">   10 </span>  , ApprovalScope (..)
+<span class="lineno">   11 </span>  , ApprovalCache
+<span class="lineno">   12 </span>  , newApprovalCache
+<span class="lineno">   13 </span>  , approvalScopeText
+<span class="lineno">   14 </span>  , parseApprovalScope
+<span class="lineno">   15 </span>  , newAskReplyStore
+<span class="lineno">   16 </span>  , AskKind (..)
+<span class="lineno">   17 </span>  , askHuman
+<span class="lineno">   18 </span>  , askGate
+<span class="lineno">   19 </span>  , parseGateReply
+<span class="lineno">   20 </span>  , gateDeliveryWord
+<span class="lineno">   21 </span>  , sentinelTimedOut
+<span class="lineno">   22 </span>  , sentinelCancelled
+<span class="lineno">   23 </span>  , noPromptReply
+<span class="lineno">   24 </span>  , lookupAskKind
+<span class="lineno">   25 </span>  , deliverAnswer
+<span class="lineno">   26 </span>  , deliverNextAnswer
+<span class="lineno">   27 </span>
+<span class="lineno">   28 </span>  , deliverNextAnswerResolved
+<span class="lineno">   29 </span>  , deliverNextAnswerResolvedId
+<span class="lineno">   30 </span>  , deliverNextAnswerResolvedAny
+<span class="lineno">   31 </span>  , resolveOptionIndex
+<span class="lineno">   32 </span>
+<span class="lineno">   33 </span>  , cancelAsk
+<span class="lineno">   34 </span>  , cancelSessionAsks
+<span class="lineno">   35 </span>  , pendingForSession
+<span class="lineno">   36 </span>  , lookupAsk
+<span class="lineno">   37 </span>  , checkApproval
+<span class="lineno">   38 </span>  , recordApproval
+<span class="lineno">   39 </span>  , QuestionOption (..)
+<span class="lineno">   40 </span>  , validateOptions
+<span class="lineno">   41 </span>  , askHumanWithOptions
+<span class="lineno">   42 </span>  , PendingQuestionInfo (..)
+<span class="lineno">   43 </span>  , formatQuestionWithOptions
+<span class="lineno">   44 </span>  ) where
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>import Control.Concurrent (forkIO, threadDelay)
+<span class="lineno">   47 </span>import Control.Concurrent.STM
+<span class="lineno">   48 </span>  ( TMVar, TVar, atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, readTVar, readTVarIO
+<span class="lineno">   49 </span>  , takeTMVar, tryPutTMVar, writeTVar, tryReadTMVar )
+<span class="lineno">   50 </span>import Control.Exception (onException)
+<span class="lineno">   51 </span>import Control.Monad (void)
+<span class="lineno">   52 </span>import Data.Aeson (FromJSON (..), ToJSON (..), Value, object, withObject, (.:), (.:?), (.!=), (.=))
+<span class="lineno">   53 </span>import Data.Aeson.Key (fromText)
+<span class="lineno">   54 </span>import Data.Bits ((.&amp;.), (.|.), complement)
+<span class="lineno">   55 </span>import Data.ByteString qualified as BS
+<span class="lineno">   56 </span>import Data.IORef (IORef, newIORef, readIORef)
+<span class="lineno">   57 </span>import Data.List (nub, sortBy)
+<span class="lineno">   58 </span>import Data.Map.Strict (Map)
+<span class="lineno">   59 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   60 </span>import Data.Set (Set)
+<span class="lineno">   61 </span>import Data.Set qualified as Set
+<span class="lineno">   62 </span>import Data.Text (Text)
+<span class="lineno">   63 </span>import Data.Text qualified as T
+<span class="lineno">   64 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   65 </span>import Data.Text.Read qualified as TR (decimal)
+<span class="lineno">   66 </span>import Data.Time (UTCTime, getCurrentTime)
+<span class="lineno">   67 </span>import Data.UUID.Types qualified as U
+<span class="lineno">   68 </span>import Data.Word (Word64)
+<span class="lineno">   69 </span>import GHC.Generics (Generic)
+<span class="lineno">   70 </span>import System.Random (randomIO)
+<span class="lineno">   71 </span>
+<span class="lineno">   72 </span>import Seal.Core.Types (OpName (..), SessionId)
+<span class="lineno">   73 </span>
+<span class="lineno">   74 </span>newtype AskId = AskId Text
+<span class="lineno">   75 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Ord</span></span></span></span></span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">   76 </span>
+<span class="lineno">   77 </span>askIdText :: AskId -&gt; Text
+<span class="lineno">   78 </span><span class="decl"><span class="istickedoff">askIdText (AskId t) = t</span></span>
+<span class="lineno">   79 </span>
+<span class="lineno">   80 </span>parseAskId :: Text -&gt; Either Text AskId
+<span class="lineno">   81 </span><span class="decl"><span class="istickedoff">parseAskId t</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">| isValidUuidText t = Right (AskId t)</span>
+<span class="lineno">   83 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>         = Left (&quot;invalid AskId: &quot; &lt;&gt; t)</span></span>
+<span class="lineno">   84 </span>
+<span class="lineno">   85 </span>isValidUuidText :: Text -&gt; Bool
+<span class="lineno">   86 </span><span class="decl"><span class="istickedoff">isValidUuidText t = case U.fromString (T.unpack t) of</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">Just _  -&gt; True</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; False</span></span>
+<span class="lineno">   89 </span>
+<span class="lineno">   90 </span>newAskId :: IO AskId
+<span class="lineno">   91 </span><span class="decl"><span class="istickedoff">newAskId = do</span>
+<span class="lineno">   92 </span><span class="spaces">  </span><span class="istickedoff">w1 &lt;- randomIO</span>
+<span class="lineno">   93 </span><span class="spaces">  </span><span class="istickedoff">w2 &lt;- randomIO</span>
+<span class="lineno">   94 </span><span class="spaces">  </span><span class="istickedoff">let v1 = (w1 .&amp;. complement 0x0000F000) .|. (0x4000 :: Word64)</span>
+<span class="lineno">   95 </span><span class="spaces">      </span><span class="istickedoff">v2 = (w2 .|. 0x8000000000000000) .&amp;. complement 0x4000000000000000</span>
+<span class="lineno">   96 </span><span class="spaces">  </span><span class="istickedoff">pure (AskId (T.pack (U.toString (U.fromWords64 v1 v2))))</span></span>
+<span class="lineno">   97 </span>
+<span class="lineno">   98 </span>data AskOutcome = AoAnswered | AoCancelled | AoTimedOut
+<span class="lineno">   99 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  100 </span>
+<span class="lineno">  101 </span>data ApprovalScope
+<span class="lineno">  102 </span>  = ScopeOnce
+<span class="lineno">  103 </span>  | ScopeForSession
+<span class="lineno">  104 </span>  | ScopeAlways
+<span class="lineno">  105 </span>  | ScopeRejected
+<span class="lineno">  106 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  107 </span>
+<span class="lineno">  108 </span>approvalScopeText :: ApprovalScope -&gt; Text
+<span class="lineno">  109 </span><span class="decl"><span class="istickedoff">approvalScopeText ScopeOnce        = &quot;once&quot;</span>
+<span class="lineno">  110 </span><span class="spaces"></span><span class="istickedoff">approvalScopeText ScopeForSession  = <span class="nottickedoff">&quot;for_session&quot;</span></span>
+<span class="lineno">  111 </span><span class="spaces"></span><span class="istickedoff">approvalScopeText ScopeAlways      = &quot;always&quot;</span>
+<span class="lineno">  112 </span><span class="spaces"></span><span class="istickedoff">approvalScopeText ScopeRejected    = &quot;rejected&quot;</span></span>
+<span class="lineno">  113 </span>
+<span class="lineno">  114 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON ApprovalScope</span></span></span></span></span></span></span></span> where
+<span class="lineno">  115 </span>  <span class="decl"><span class="istickedoff">toJSON = toJSON . approvalScopeText</span></span>
+<span class="lineno">  116 </span>
+<span class="lineno">  117 </span>parseApprovalScope :: Text -&gt; Either Text ApprovalScope
+<span class="lineno">  118 </span><span class="decl"><span class="istickedoff">parseApprovalScope t = case T.toLower t of</span>
+<span class="lineno">  119 </span><span class="spaces">  </span><span class="istickedoff">&quot;once&quot;        -&gt; Right ScopeOnce</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="istickedoff">&quot;for_session&quot; -&gt; <span class="nottickedoff">Right ScopeForSession</span></span>
+<span class="lineno">  121 </span><span class="spaces">  </span><span class="istickedoff">&quot;always&quot;      -&gt; <span class="nottickedoff">Right ScopeAlways</span></span>
+<span class="lineno">  122 </span><span class="spaces">  </span><span class="istickedoff">&quot;rejected&quot;    -&gt; <span class="nottickedoff">Right ScopeRejected</span></span>
+<span class="lineno">  123 </span><span class="spaces">  </span><span class="istickedoff">_             -&gt; <span class="nottickedoff">Left (&quot;unknown approval scope: &quot; &lt;&gt; t)</span></span></span>
+<span class="lineno">  124 </span>
+<span class="lineno">  125 </span>data AskKind
+<span class="lineno">  126 </span>  = AkAskHuman
+<span class="lineno">  127 </span>  | AkGate
+<span class="lineno">  128 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  129 </span>
+<span class="lineno">  130 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON AskKind</span></span></span></span></span></span></span></span> where
+<span class="lineno">  131 </span>  <span class="decl"><span class="istickedoff">toJSON AkAskHuman = toJSON (&quot;ask_human&quot; :: Text)</span>
+<span class="lineno">  132 </span><span class="spaces">  </span><span class="istickedoff">toJSON AkGate     = <span class="nottickedoff">toJSON (&quot;gate&quot; :: Text)</span></span></span>
+<span class="lineno">  133 </span>
+<span class="lineno">  134 </span>-- | The gate-reply grammar accepted by the loop — the union of surfaces:
+<span class="lineno">  135 </span>-- the interactive readline button-equivalents (@y@\/@yes@\/@n@\/@no@), the
+<span class="lineno">  136 </span>-- explicit scope words, and the wire forms. 'Nothing' on unrecognized
+<span class="lineno">  137 </span>-- text — a non-answer, which is NEVER a rejection (the loop re-prompts).
+<span class="lineno">  138 </span>parseGateReply :: Text -&gt; Maybe ApprovalScope
+<span class="lineno">  139 </span><span class="decl"><span class="istickedoff">parseGateReply t = case T.toLower (T.strip t) of</span>
+<span class="lineno">  140 </span><span class="spaces">    </span><span class="istickedoff">&quot;y&quot;   -&gt; Just ScopeOnce</span>
+<span class="lineno">  141 </span><span class="spaces">    </span><span class="istickedoff">&quot;yes&quot; -&gt; Just ScopeOnce</span>
+<span class="lineno">  142 </span><span class="spaces">    </span><span class="istickedoff">&quot;n&quot;   -&gt; Just ScopeRejected</span>
+<span class="lineno">  143 </span><span class="spaces">    </span><span class="istickedoff">&quot;no&quot;  -&gt; Just ScopeRejected</span>
+<span class="lineno">  144 </span><span class="spaces">    </span><span class="istickedoff">_     -&gt; gateDeliveryWord t</span></span>
+<span class="lineno">  145 </span>
+<span class="lineno">  146 </span>gateDeliveryWord :: Text -&gt; Maybe ApprovalScope
+<span class="lineno">  147 </span><span class="decl"><span class="istickedoff">gateDeliveryWord t = case T.toLower (T.strip t) of</span>
+<span class="lineno">  148 </span><span class="spaces">    </span><span class="istickedoff">&quot;once&quot;              -&gt; Just ScopeOnce</span>
+<span class="lineno">  149 </span><span class="spaces">    </span><span class="istickedoff">&quot;allow once&quot;        -&gt; Just ScopeOnce</span>
+<span class="lineno">  150 </span><span class="spaces">    </span><span class="istickedoff">&quot;for_session&quot;       -&gt; Just ScopeForSession</span>
+<span class="lineno">  151 </span><span class="spaces">    </span><span class="istickedoff">&quot;for session&quot;       -&gt; Just ScopeForSession</span>
+<span class="lineno">  152 </span><span class="spaces">    </span><span class="istickedoff">&quot;allow for session&quot; -&gt; Just ScopeForSession</span>
+<span class="lineno">  153 </span><span class="spaces">    </span><span class="istickedoff">&quot;always&quot;            -&gt; Just ScopeAlways</span>
+<span class="lineno">  154 </span><span class="spaces">    </span><span class="istickedoff">&quot;allow always&quot;      -&gt; Just ScopeAlways</span>
+<span class="lineno">  155 </span><span class="spaces">    </span><span class="istickedoff">&quot;reject&quot;            -&gt; Just ScopeRejected</span>
+<span class="lineno">  156 </span><span class="spaces">    </span><span class="istickedoff">&quot;rejected&quot;          -&gt; Just ScopeRejected</span>
+<span class="lineno">  157 </span><span class="spaces">    </span><span class="istickedoff">_                   -&gt; Nothing</span></span>
+<span class="lineno">  158 </span>
+<span class="lineno">  159 </span>sentinelTimedOut :: Text
+<span class="lineno">  160 </span><span class="decl"><span class="istickedoff">sentinelTimedOut = &quot;timed out&quot;</span></span>
+<span class="lineno">  161 </span>
+<span class="lineno">  162 </span>sentinelCancelled :: Text
+<span class="lineno">  163 </span><span class="decl"><span class="istickedoff">sentinelCancelled = &quot;cancelled&quot;</span></span>
+<span class="lineno">  164 </span>
+<span class="lineno">  165 </span>noPromptReply :: Text
+<span class="lineno">  166 </span><span class="decl"><span class="istickedoff">noPromptReply = &quot;child agents cannot prompt&quot;</span></span>
+<span class="lineno">  167 </span>
+<span class="lineno">  168 </span>data AskReply = AskReply
+<span class="lineno">  169 </span>  { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">arScope</span></span></span> :: ApprovalScope
+<span class="lineno">  170 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arText</span></span></span>  :: Text
+<span class="lineno">  171 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  172 </span>
+<span class="lineno">  173 </span>-- | One discrete choice offered to the human alongside an @ASK_HUMAN@
+<span class="lineno">  174 </span>-- question. The 'qoLabel' is the value returned to the agent when the human
+<span class="lineno">  175 </span>-- picks this choice; the 'qoDescription' is a one-line explanation shown
+<span class="lineno">  176 </span>-- alongside the button (may be empty). Labels MUST be non-empty, ≤ 64
+<span class="lineno">  177 </span>-- bytes (UTF-8), and unique within one question's offer set — enforced by
+<span class="lineno">  178 </span>-- 'validateOptions'.
+<span class="lineno">  179 </span>data QuestionOption = QuestionOption
+<span class="lineno">  180 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">qoLabel</span></span></span>       :: !Text
+<span class="lineno">  181 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">qoDescription</span></span></span> :: !Text
+<span class="lineno">  182 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">  183 </span>
+<span class="lineno">  184 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON QuestionOption</span></span></span></span></span></span></span></span> where
+<span class="lineno">  185 </span>  <span class="decl"><span class="nottickedoff">toJSON (QuestionOption lbl desc) = object</span>
+<span class="lineno">  186 </span><span class="spaces">    </span><span class="nottickedoff">[ fromText &quot;label&quot; .= lbl</span>
+<span class="lineno">  187 </span><span class="spaces">    </span><span class="nottickedoff">, fromText &quot;description&quot; .= desc</span>
+<span class="lineno">  188 </span><span class="spaces">    </span><span class="nottickedoff">]</span></span>
+<span class="lineno">  189 </span>
+<span class="lineno">  190 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON QuestionOption</span></span></span></span> where
+<span class="lineno">  191 </span>  <span class="decl"><span class="nottickedoff">parseJSON = withObject &quot;QuestionOption&quot; $ \o -&gt; QuestionOption</span>
+<span class="lineno">  192 </span><span class="spaces">    </span><span class="nottickedoff">&lt;$&gt; o .: fromText &quot;label&quot;</span>
+<span class="lineno">  193 </span><span class="spaces">    </span><span class="nottickedoff">&lt;*&gt; o .:? fromText &quot;description&quot; .!= &quot;&quot;</span></span>
+<span class="lineno">  194 </span>
+<span class="lineno">  195 </span>validateOptions :: [QuestionOption] -&gt; Either Text [QuestionOption]
+<span class="lineno">  196 </span><span class="decl"><span class="istickedoff">validateOptions [] = Left &quot;options must be non-empty&quot;</span>
+<span class="lineno">  197 </span><span class="spaces"></span><span class="istickedoff">validateOptions opts</span>
+<span class="lineno">  198 </span><span class="spaces">  </span><span class="istickedoff">| length opts &gt; 8 = Left <span class="nottickedoff">&quot;options must be at most 8&quot;</span></span>
+<span class="lineno">  199 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = case foldr checkOpt (Right <span class="nottickedoff">[]</span>) opts of</span>
+<span class="lineno">  200 </span><span class="spaces">      </span><span class="istickedoff">Left e -&gt; Left <span class="nottickedoff">e</span></span>
+<span class="lineno">  201 </span><span class="spaces">      </span><span class="istickedoff">Right _ -&gt;</span>
+<span class="lineno">  202 </span><span class="spaces">        </span><span class="istickedoff">let labels = map qoLabel opts</span>
+<span class="lineno">  203 </span><span class="spaces">        </span><span class="istickedoff">in if length labels /= length (nub labels)</span>
+<span class="lineno">  204 </span><span class="spaces">             </span><span class="istickedoff">then Left <span class="nottickedoff">&quot;option labels must be unique&quot;</span></span>
+<span class="lineno">  205 </span><span class="spaces">             </span><span class="istickedoff">else Right opts</span>
+<span class="lineno">  206 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  207 </span><span class="spaces">    </span><span class="istickedoff">checkOpt _ (Left e) = <span class="nottickedoff">Left e</span></span>
+<span class="lineno">  208 </span><span class="spaces">    </span><span class="istickedoff">checkOpt opt@(QuestionOption lbl desc) (Right acc)</span>
+<span class="lineno">  209 </span><span class="spaces">      </span><span class="istickedoff">| T.null lbl          = Left <span class="nottickedoff">&quot;option label must be non-empty&quot;</span></span>
+<span class="lineno">  210 </span><span class="spaces">      </span><span class="istickedoff">| labelBytes &gt; 64     = Left <span class="nottickedoff">(&quot;option label exceeds 64 bytes: &quot; &lt;&gt; lbl)</span></span>
+<span class="lineno">  211 </span><span class="spaces">      </span><span class="istickedoff">| T.length desc &gt; 200 = Left <span class="nottickedoff">(&quot;option description exceeds 200 chars: &quot; &lt;&gt; qoLabel opt)</span></span>
+<span class="lineno">  212 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>           = Right <span class="nottickedoff">(opt : acc)</span></span>
+<span class="lineno">  213 </span><span class="spaces">      </span><span class="istickedoff">where</span>
+<span class="lineno">  214 </span><span class="spaces">        </span><span class="istickedoff">labelBytes = BS.length (TE.encodeUtf8 lbl)</span></span>
+<span class="lineno">  215 </span>
+<span class="lineno">  216 </span>formatQuestionWithOptions :: Text -&gt; [QuestionOption] -&gt; Text
+<span class="lineno">  217 </span><span class="decl"><span class="nottickedoff">formatQuestionWithOptions question [] = question</span>
+<span class="lineno">  218 </span><span class="spaces"></span><span class="nottickedoff">formatQuestionWithOptions question opts =</span>
+<span class="lineno">  219 </span><span class="spaces">  </span><span class="nottickedoff">question</span>
+<span class="lineno">  220 </span><span class="spaces">  </span><span class="nottickedoff">&lt;&gt; &quot;\n\n&quot;</span>
+<span class="lineno">  221 </span><span class="spaces">  </span><span class="nottickedoff">&lt;&gt; T.intercalate &quot;\n&quot; (zipWith formatLine [1 :: Int ..] opts)</span>
+<span class="lineno">  222 </span><span class="spaces">  </span><span class="nottickedoff">&lt;&gt; &quot;\n\nReply with a number or type your own answer.&quot;</span>
+<span class="lineno">  223 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  224 </span><span class="spaces">    </span><span class="nottickedoff">formatLine n (QuestionOption lbl desc)</span>
+<span class="lineno">  225 </span><span class="spaces">      </span><span class="nottickedoff">| T.null desc = T.pack (show n &lt;&gt; &quot;) &quot;) &lt;&gt; lbl</span>
+<span class="lineno">  226 </span><span class="spaces">      </span><span class="nottickedoff">| otherwise   = T.pack (show n &lt;&gt; &quot;) &quot;) &lt;&gt; lbl &lt;&gt; &quot; — &quot; &lt;&gt; desc</span></span>
+<span class="lineno">  227 </span>
+<span class="lineno">  228 </span>data PendingAsk = PendingAsk
+<span class="lineno">  229 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">paId</span></span></span>        :: AskId
+<span class="lineno">  230 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">paKind</span></span></span>      :: AskKind
+<span class="lineno">  231 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">paSession</span></span></span>   :: SessionId
+<span class="lineno">  232 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">paQuestion</span></span></span>  :: Text
+<span class="lineno">  233 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">paCreatedAt</span></span></span> :: UTCTime
+<span class="lineno">  234 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">paMeta</span></span></span>      :: Maybe Value
+<span class="lineno">  235 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">paOptions</span></span></span>   :: [QuestionOption]
+<span class="lineno">  236 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">paSlot</span></span></span>      :: TMVar (Either AskOutcome AskReply)
+<span class="lineno">  237 </span>  }
+<span class="lineno">  238 </span>
+<span class="lineno">  239 </span>data PendingQuestionInfo = PendingQuestionInfo
+<span class="lineno">  240 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">pqiId</span></span></span>        :: !AskId
+<span class="lineno">  241 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pqiKind</span></span></span>      :: !AskKind
+<span class="lineno">  242 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">pqiSession</span></span></span>   :: !SessionId
+<span class="lineno">  243 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pqiQuestion</span></span></span>  :: !Text
+<span class="lineno">  244 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pqiCreatedAt</span></span></span> :: !UTCTime
+<span class="lineno">  245 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pqiMeta</span></span></span>      :: !(Maybe Value)
+<span class="lineno">  246 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pqiOptions</span></span></span>   :: ![QuestionOption]
+<span class="lineno">  247 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  248 </span>
+<span class="lineno">  249 </span>data AskReplyStore = AskReplyStore
+<span class="lineno">  250 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">arsPending</span></span></span>   :: TVar (Map AskId PendingAsk)
+<span class="lineno">  251 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">arsTimeoutUs</span></span></span> :: IORef Int
+<span class="lineno">  252 </span>  }
+<span class="lineno">  253 </span>
+<span class="lineno">  254 </span>newAskReplyStore :: Int -&gt; IO AskReplyStore
+<span class="lineno">  255 </span><span class="decl"><span class="istickedoff">newAskReplyStore timeoutUs =</span>
+<span class="lineno">  256 </span><span class="spaces">  </span><span class="istickedoff">AskReplyStore &lt;$&gt; newTVarIO Map.empty &lt;*&gt; newIORef timeoutUs</span></span>
+<span class="lineno">  257 </span>
+<span class="lineno">  258 </span>data ApprovalCache = ApprovalCache
+<span class="lineno">  259 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">acSession</span></span></span>  :: TVar (Map (SessionId, OpName) ApprovalScope)
+<span class="lineno">  260 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">acGlobal</span></span></span>   :: TVar (Set OpName)
+<span class="lineno">  261 </span>  }
+<span class="lineno">  262 </span>
+<span class="lineno">  263 </span>newApprovalCache :: IO ApprovalCache
+<span class="lineno">  264 </span><span class="decl"><span class="istickedoff">newApprovalCache = ApprovalCache &lt;$&gt; newTVarIO Map.empty &lt;*&gt; newTVarIO Set.empty</span></span>
+<span class="lineno">  265 </span>
+<span class="lineno">  266 </span>checkApproval :: ApprovalCache -&gt; SessionId -&gt; OpName -&gt; IO (Maybe ApprovalScope)
+<span class="lineno">  267 </span><span class="decl"><span class="istickedoff">checkApproval cache sid opName = do</span>
+<span class="lineno">  268 </span><span class="spaces">  </span><span class="istickedoff">global &lt;- readTVarIO (acGlobal cache)</span>
+<span class="lineno">  269 </span><span class="spaces">  </span><span class="istickedoff">if <span class="tickonlyfalse">opName `Set.member` global</span></span>
+<span class="lineno">  270 </span><span class="spaces">    </span><span class="istickedoff">then <span class="nottickedoff">pure (Just ScopeAlways)</span></span>
+<span class="lineno">  271 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  272 </span><span class="spaces">      </span><span class="istickedoff">m &lt;- readTVarIO (acSession cache)</span>
+<span class="lineno">  273 </span><span class="spaces">      </span><span class="istickedoff">pure (Map.lookup (sid, opName) m)</span></span>
+<span class="lineno">  274 </span>
+<span class="lineno">  275 </span>recordApproval :: ApprovalCache -&gt; SessionId -&gt; OpName -&gt; ApprovalScope -&gt; IO ()
+<span class="lineno">  276 </span><span class="decl"><span class="istickedoff">recordApproval cache sid opName scope =</span>
+<span class="lineno">  277 </span><span class="spaces">  </span><span class="istickedoff">case scope of</span>
+<span class="lineno">  278 </span><span class="spaces">    </span><span class="istickedoff">ScopeOnce       -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  279 </span><span class="spaces">    </span><span class="istickedoff">ScopeForSession -&gt; <span class="nottickedoff">atomically (modifyTVar' (acSession cache) (Map.insert (sid, opName) ScopeForSession))</span></span>
+<span class="lineno">  280 </span><span class="spaces">    </span><span class="istickedoff">ScopeAlways     -&gt; <span class="nottickedoff">atomically (modifyTVar' (acGlobal cache) (Set.insert opName))</span></span>
+<span class="lineno">  281 </span><span class="spaces">    </span><span class="istickedoff">ScopeRejected   -&gt; atomically (modifyTVar' (acSession cache) (Map.insert (sid, opName) ScopeRejected))</span></span>
+<span class="lineno">  282 </span>
+<span class="lineno">  283 </span>askHuman
+<span class="lineno">  284 </span>  :: AskReplyStore
+<span class="lineno">  285 </span>  -&gt; SessionId
+<span class="lineno">  286 </span>  -&gt; Text
+<span class="lineno">  287 </span>  -&gt; (AskId -&gt; IO ())
+<span class="lineno">  288 </span>  -&gt; IO (Either AskOutcome Text)
+<span class="lineno">  289 </span><span class="decl"><span class="istickedoff">askHuman store sid question notify = do</span>
+<span class="lineno">  290 </span><span class="spaces">  </span><span class="istickedoff">r &lt;- askHumanCore store sid AkAskHuman question Nothing [] notify</span>
+<span class="lineno">  291 </span><span class="spaces">  </span><span class="istickedoff">pure (case r of</span>
+<span class="lineno">  292 </span><span class="spaces">    </span><span class="istickedoff">Left o   -&gt; Left o</span>
+<span class="lineno">  293 </span><span class="spaces">    </span><span class="istickedoff">Right ar -&gt; Right (arText ar))</span></span>
+<span class="lineno">  294 </span>
+<span class="lineno">  295 </span>askGate
+<span class="lineno">  296 </span>  :: AskReplyStore
+<span class="lineno">  297 </span>  -&gt; SessionId
+<span class="lineno">  298 </span>  -&gt; Text
+<span class="lineno">  299 </span>  -&gt; Maybe Value
+<span class="lineno">  300 </span>  -&gt; (AskId -&gt; IO ())
+<span class="lineno">  301 </span>  -&gt; IO (Either AskOutcome AskReply)
+<span class="lineno">  302 </span><span class="decl"><span class="istickedoff">askGate store sid question meta =</span>
+<span class="lineno">  303 </span><span class="spaces">  </span><span class="istickedoff">askHumanCore store sid AkGate question meta []</span></span>
+<span class="lineno">  304 </span>
+<span class="lineno">  305 </span>askHumanWithOptions
+<span class="lineno">  306 </span>  :: AskReplyStore
+<span class="lineno">  307 </span>  -&gt; SessionId
+<span class="lineno">  308 </span>  -&gt; Text
+<span class="lineno">  309 </span>  -&gt; [QuestionOption]
+<span class="lineno">  310 </span>  -&gt; (AskId -&gt; IO ())
+<span class="lineno">  311 </span>  -&gt; IO (Either AskOutcome Text)
+<span class="lineno">  312 </span><span class="decl"><span class="istickedoff">askHumanWithOptions store sid question opts notify = do</span>
+<span class="lineno">  313 </span><span class="spaces">  </span><span class="istickedoff">r &lt;- askHumanCore store sid AkAskHuman question Nothing opts notify</span>
+<span class="lineno">  314 </span><span class="spaces">  </span><span class="istickedoff">pure (case r of</span>
+<span class="lineno">  315 </span><span class="spaces">    </span><span class="istickedoff">Left o   -&gt; Left o</span>
+<span class="lineno">  316 </span><span class="spaces">    </span><span class="istickedoff">Right ar -&gt; Right (arText ar))</span></span>
+<span class="lineno">  317 </span>
+<span class="lineno">  318 </span>askHumanCore
+<span class="lineno">  319 </span>  :: AskReplyStore
+<span class="lineno">  320 </span>  -&gt; SessionId
+<span class="lineno">  321 </span>  -&gt; AskKind
+<span class="lineno">  322 </span>  -&gt; Text
+<span class="lineno">  323 </span>  -&gt; Maybe Value
+<span class="lineno">  324 </span>  -&gt; [QuestionOption]
+<span class="lineno">  325 </span>  -&gt; (AskId -&gt; IO ())
+<span class="lineno">  326 </span>  -&gt; IO (Either AskOutcome AskReply)
+<span class="lineno">  327 </span><span class="decl"><span class="istickedoff">askHumanCore store sid kind question meta opts notify = do</span>
+<span class="lineno">  328 </span><span class="spaces">  </span><span class="istickedoff">qid &lt;- newAskId</span>
+<span class="lineno">  329 </span><span class="spaces">  </span><span class="istickedoff">slot &lt;- newEmptyTMVarIO</span>
+<span class="lineno">  330 </span><span class="spaces">  </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">  331 </span><span class="spaces">  </span><span class="istickedoff">let pa = PendingAsk { paId = qid, paKind = kind, paSession = sid, paQuestion = question</span>
+<span class="lineno">  332 </span><span class="spaces">                      </span><span class="istickedoff">, paCreatedAt = now, paMeta = meta, paOptions = opts, paSlot = slot }</span>
+<span class="lineno">  333 </span><span class="spaces">  </span><span class="istickedoff">atomically (modifyTVar' (arsPending store) (Map.insert qid pa))</span>
+<span class="lineno">  334 </span><span class="spaces">  </span><span class="istickedoff">let reap = atomically (modifyTVar' (arsPending store) (Map.delete qid))</span>
+<span class="lineno">  335 </span><span class="spaces">      </span><span class="istickedoff">wait = do</span>
+<span class="lineno">  336 </span><span class="spaces">        </span><span class="istickedoff">notify qid</span>
+<span class="lineno">  337 </span><span class="spaces">        </span><span class="istickedoff">timeoutUs &lt;- readIORef (arsTimeoutUs store)</span>
+<span class="lineno">  338 </span><span class="spaces">        </span><span class="istickedoff">if timeoutUs &lt;= 0</span>
+<span class="lineno">  339 </span><span class="spaces">          </span><span class="istickedoff">then atomically (takeTMVar slot)</span>
+<span class="lineno">  340 </span><span class="spaces">          </span><span class="istickedoff">else do</span>
+<span class="lineno">  341 </span><span class="spaces">            </span><span class="istickedoff">_ &lt;- forkIO $ do</span>
+<span class="lineno">  342 </span><span class="spaces">              </span><span class="istickedoff">threadDelay timeoutUs</span>
+<span class="lineno">  343 </span><span class="spaces">              </span><span class="istickedoff">atomically $ do</span>
+<span class="lineno">  344 </span><span class="spaces">                </span><span class="istickedoff">m &lt;- readTVar (arsPending store)</span>
+<span class="lineno">  345 </span><span class="spaces">                </span><span class="istickedoff">case Map.lookup qid m of</span>
+<span class="lineno">  346 </span><span class="spaces">                  </span><span class="istickedoff">Nothing -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  347 </span><span class="spaces">                  </span><span class="istickedoff">Just pendingPa -&gt; void (tryPutTMVar (paSlot pendingPa) (Left AoTimedOut))</span>
+<span class="lineno">  348 </span><span class="spaces">            </span><span class="istickedoff">atomically (takeTMVar slot)</span>
+<span class="lineno">  349 </span><span class="spaces">  </span><span class="istickedoff">wait `onException` reap</span></span>
+<span class="lineno">  350 </span>
+<span class="lineno">  351 </span>deliverAnswer :: AskReplyStore -&gt; AskId -&gt; AskReply -&gt; IO Bool
+<span class="lineno">  352 </span><span class="decl"><span class="istickedoff">deliverAnswer store qid reply = do</span>
+<span class="lineno">  353 </span><span class="spaces">  </span><span class="istickedoff">mPa &lt;- atomically $ do</span>
+<span class="lineno">  354 </span><span class="spaces">    </span><span class="istickedoff">m &lt;- readTVar (arsPending store)</span>
+<span class="lineno">  355 </span><span class="spaces">    </span><span class="istickedoff">case Map.lookup qid m of</span>
+<span class="lineno">  356 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; pure Nothing</span>
+<span class="lineno">  357 </span><span class="spaces">      </span><span class="istickedoff">Just pa -&gt; do</span>
+<span class="lineno">  358 </span><span class="spaces">        </span><span class="istickedoff">let slot = paSlot pa</span>
+<span class="lineno">  359 </span><span class="spaces">        </span><span class="istickedoff">won &lt;- tryPutTMVar slot (Right reply)</span>
+<span class="lineno">  360 </span><span class="spaces">        </span><span class="istickedoff">if <span class="tickonlytrue">won</span></span>
+<span class="lineno">  361 </span><span class="spaces">          </span><span class="istickedoff">then writeTVar (arsPending store) (Map.delete qid m) &gt;&gt; pure (Just <span class="nottickedoff">pa</span>)</span>
+<span class="lineno">  362 </span><span class="spaces">          </span><span class="istickedoff">else <span class="nottickedoff">pure Nothing</span></span>
+<span class="lineno">  363 </span><span class="spaces">  </span><span class="istickedoff">pure (case mPa of Just _ -&gt; True; Nothing -&gt; False)</span></span>
+<span class="lineno">  364 </span>
+<span class="lineno">  365 </span>data DeliverySurface
+<span class="lineno">  366 </span>  = DsButtons
+<span class="lineno">  367 </span>  | DsButtonless
+<span class="lineno">  368 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  369 </span>
+<span class="lineno">  370 </span>routeInMap
+<span class="lineno">  371 </span>  :: DeliverySurface
+<span class="lineno">  372 </span>  -&gt; (SessionId -&gt; Bool)
+<span class="lineno">  373 </span>  -&gt; Text
+<span class="lineno">  374 </span>  -&gt; Map AskId PendingAsk
+<span class="lineno">  375 </span>  -&gt; Maybe (PendingAsk, AskReply)
+<span class="lineno">  376 </span><span class="decl"><span class="istickedoff">routeInMap surface matches body m =</span>
+<span class="lineno">  377 </span><span class="spaces">  </span><span class="istickedoff">case surface of</span>
+<span class="lineno">  378 </span><span class="spaces">    </span><span class="istickedoff">DsButtons -&gt; askHumanTarget</span>
+<span class="lineno">  379 </span><span class="spaces">    </span><span class="istickedoff">DsButtonless -&gt;</span>
+<span class="lineno">  380 </span><span class="spaces">      </span><span class="istickedoff">case gateDeliveryWord body of</span>
+<span class="lineno">  381 </span><span class="spaces">        </span><span class="istickedoff">Just scope -&gt;</span>
+<span class="lineno">  382 </span><span class="spaces">          </span><span class="istickedoff">case oldestBy isGate of</span>
+<span class="lineno">  383 </span><span class="spaces">            </span><span class="istickedoff">Just pa -&gt; Just (pa, AskReply scope (approvalScopeText scope))</span>
+<span class="lineno">  384 </span><span class="spaces">            </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">askHumanTarget</span></span>
+<span class="lineno">  385 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; askHumanTarget</span>
+<span class="lineno">  386 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  387 </span><span class="spaces">    </span><span class="istickedoff">oldestBy p = case filter p (sortByCreatedAt (Map.elems m)) of</span>
+<span class="lineno">  388 </span><span class="spaces">      </span><span class="istickedoff">pa : _ -&gt; Just pa</span>
+<span class="lineno">  389 </span><span class="spaces">      </span><span class="istickedoff">[]     -&gt; Nothing</span>
+<span class="lineno">  390 </span><span class="spaces">    </span><span class="istickedoff">isGate pa  = matches <span class="nottickedoff">(paSession pa)</span> &amp;&amp; paKind pa == AkGate</span>
+<span class="lineno">  391 </span><span class="spaces">    </span><span class="istickedoff">isHuman pa = matches (paSession pa) &amp;&amp; paKind pa == AkAskHuman</span>
+<span class="lineno">  392 </span><span class="spaces">    </span><span class="istickedoff">askHumanTarget = case oldestBy isHuman of</span>
+<span class="lineno">  393 </span><span class="spaces">      </span><span class="istickedoff">Just pa -&gt; Just (pa, AskReply <span class="nottickedoff">ScopeOnce</span> (resolveOptionIndex body (paOptions pa)))</span>
+<span class="lineno">  394 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; Nothing</span></span>
+<span class="lineno">  395 </span>
+<span class="lineno">  396 </span>deliverRouted
+<span class="lineno">  397 </span>  :: DeliverySurface -&gt; (SessionId -&gt; Bool) -&gt; AskReplyStore -&gt; Text
+<span class="lineno">  398 </span>  -&gt; IO (Maybe (AskId, AskReply, Bool))
+<span class="lineno">  399 </span><span class="decl"><span class="istickedoff">deliverRouted surface matches store body =</span>
+<span class="lineno">  400 </span><span class="spaces">  </span><span class="istickedoff">atomically $ do</span>
+<span class="lineno">  401 </span><span class="spaces">    </span><span class="istickedoff">m &lt;- readTVar (arsPending store)</span>
+<span class="lineno">  402 </span><span class="spaces">    </span><span class="istickedoff">case routeInMap surface matches body m of</span>
+<span class="lineno">  403 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; pure Nothing</span>
+<span class="lineno">  404 </span><span class="spaces">      </span><span class="istickedoff">Just (pa, reply) -&gt; do</span>
+<span class="lineno">  405 </span><span class="spaces">        </span><span class="istickedoff">won &lt;- tryPutTMVar (paSlot pa) (Right reply)</span>
+<span class="lineno">  406 </span><span class="spaces">        </span><span class="istickedoff">writeTVar (arsPending store) (Map.delete (paId pa) m)</span>
+<span class="lineno">  407 </span><span class="spaces">        </span><span class="istickedoff">pure (Just (paId pa, reply, won))</span></span>
+<span class="lineno">  408 </span>
+<span class="lineno">  409 </span>deliverNextAnswer :: AskReplyStore -&gt; SessionId -&gt; Text -&gt; IO Bool
+<span class="lineno">  410 </span><span class="decl"><span class="istickedoff">deliverNextAnswer store sid ans = do</span>
+<span class="lineno">  411 </span><span class="spaces">  </span><span class="istickedoff">mR &lt;- deliverRouted DsButtonless (== sid) store ans</span>
+<span class="lineno">  412 </span><span class="spaces">  </span><span class="istickedoff">case mR of</span>
+<span class="lineno">  413 </span><span class="spaces">    </span><span class="istickedoff">Just (_, _, won) -&gt; pure won</span>
+<span class="lineno">  414 </span><span class="spaces">    </span><span class="istickedoff">Nothing          -&gt; pure False</span></span>
+<span class="lineno">  415 </span>
+<span class="lineno">  416 </span>sortByCreatedAt :: [PendingAsk] -&gt; [PendingAsk]
+<span class="lineno">  417 </span><span class="decl"><span class="istickedoff">sortByCreatedAt = sortBy (\a b -&gt; compare (paCreatedAt a) (paCreatedAt b))</span></span>
+<span class="lineno">  418 </span>
+<span class="lineno">  419 </span>resolveOptionIndex :: Text -&gt; [QuestionOption] -&gt; Text
+<span class="lineno">  420 </span><span class="decl"><span class="istickedoff">resolveOptionIndex body opts =</span>
+<span class="lineno">  421 </span><span class="spaces">  </span><span class="istickedoff">let stripped = T.strip body</span>
+<span class="lineno">  422 </span><span class="spaces">  </span><span class="istickedoff">in case TR.decimal stripped :: Either String (Integer, Text) of</span>
+<span class="lineno">  423 </span><span class="spaces">       </span><span class="istickedoff">Right (n, rest) | T.null rest &amp;&amp; n &gt;= 1 &amp;&amp; n &lt;= fromIntegral (length opts) -&gt;</span>
+<span class="lineno">  424 </span><span class="spaces">         </span><span class="istickedoff">maybe <span class="nottickedoff">body</span> qoLabel (indexAt (fromInteger n - 1) opts)</span>
+<span class="lineno">  425 </span><span class="spaces">       </span><span class="istickedoff">_ -&gt; body</span>
+<span class="lineno">  426 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  427 </span><span class="spaces">    </span><span class="istickedoff">indexAt :: Int -&gt; [a] -&gt; Maybe a</span>
+<span class="lineno">  428 </span><span class="spaces">    </span><span class="istickedoff">indexAt 0 (x : _) = Just x</span>
+<span class="lineno">  429 </span><span class="spaces">    </span><span class="istickedoff">indexAt k (_ : xs) | <span class="tickonlytrue">k &gt; 0</span> = indexAt (k - 1) xs</span>
+<span class="lineno">  430 </span><span class="spaces">    </span><span class="istickedoff">indexAt _ _ = <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  431 </span>
+<span class="lineno">  432 </span>deliverNextAnswerResolved :: AskReplyStore -&gt; SessionId -&gt; Text -&gt; IO (Text, Bool)
+<span class="lineno">  433 </span><span class="decl"><span class="istickedoff">deliverNextAnswerResolved store sid body = do</span>
+<span class="lineno">  434 </span><span class="spaces">  </span><span class="istickedoff">mR &lt;- deliverRouted DsButtonless (== sid) store body</span>
+<span class="lineno">  435 </span><span class="spaces">  </span><span class="istickedoff">case mR of</span>
+<span class="lineno">  436 </span><span class="spaces">    </span><span class="istickedoff">Just (_, reply, won) -&gt; pure (arText reply, won)</span>
+<span class="lineno">  437 </span><span class="spaces">    </span><span class="istickedoff">Nothing              -&gt; pure (body, False)</span></span>
+<span class="lineno">  438 </span>
+<span class="lineno">  439 </span>-- | 'deliverNextAnswerResolved' plus the 'AskId' of the question that was
+<span class="lineno">  440 </span>-- resolved. The gateway's @POST \/api\/sessions\/:id\/send@ path needs the id
+<span class="lineno">  441 </span>-- so it can broadcast @ask_resolved@ (which dismisses the question in the web
+<span class="lineno">  442 </span>-- UI). Reading the id first and delivering second would reintroduce the
+<span class="lineno">  443 </span>-- TOCTOU race the single-transaction design exists to remove, so both the
+<span class="lineno">  444 </span>-- resolution and the id come out of one STM transaction.
+<span class="lineno">  445 </span>--
+<span class="lineno">  446 </span>-- 'Nothing' when the session has no pending question — the body was not an
+<span class="lineno">  447 </span>-- answer. 'Just' carries @(question id, resolved text, accepted)@: on a
+<span class="lineno">  448 </span>-- concurrent resolution the question is dropped and @accepted@ is 'False'
+<span class="lineno">  449 </span>-- (the text was not delivered).
+<span class="lineno">  450 </span>--
+<span class="lineno">  451 </span>-- This is the WEB-COMPOSER delivery — a button surface: free text NEVER
+<span class="lineno">  452 </span>-- answers a confirmation gate (approval buttons and the kind-aware cancel
+<span class="lineno">  453 </span>-- route resolve gates); text answers the oldest pending ASK_HUMAN only.
+<span class="lineno">  454 </span>-- Nothing is delivered to gates, including gate scope words — an ordinary
+<span class="lineno">  455 </span>-- message can never silently resolve an approval.
+<span class="lineno">  456 </span>deliverNextAnswerResolvedId
+<span class="lineno">  457 </span>  :: AskReplyStore -&gt; SessionId -&gt; Text -&gt; IO (Maybe (AskId, Text, Bool))
+<span class="lineno">  458 </span><span class="decl"><span class="istickedoff">deliverNextAnswerResolvedId store sid body =</span>
+<span class="lineno">  459 </span><span class="spaces">  </span><span class="istickedoff">deliverRouted DsButtons (== sid) store body &gt;&gt;= \mR -&gt;</span>
+<span class="lineno">  460 </span><span class="spaces">    </span><span class="istickedoff">pure (case mR of</span>
+<span class="lineno">  461 </span><span class="spaces">            </span><span class="istickedoff">Just (qid, reply, won) -&gt; Just (qid, arText reply, won)</span>
+<span class="lineno">  462 </span><span class="spaces">            </span><span class="istickedoff">Nothing                -&gt; Nothing)</span></span>
+<span class="lineno">  463 </span>
+<span class="lineno">  464 </span>deliverNextAnswerResolvedAny :: AskReplyStore -&gt; Text -&gt; IO (Text, Bool)
+<span class="lineno">  465 </span><span class="decl"><span class="istickedoff">deliverNextAnswerResolvedAny store body = do</span>
+<span class="lineno">  466 </span><span class="spaces">  </span><span class="istickedoff">mR &lt;- deliverRouted DsButtonless (const True) store body</span>
+<span class="lineno">  467 </span><span class="spaces">  </span><span class="istickedoff">case mR of</span>
+<span class="lineno">  468 </span><span class="spaces">    </span><span class="istickedoff">Just (_, reply, won) -&gt; pure (arText reply, won)</span>
+<span class="lineno">  469 </span><span class="spaces">    </span><span class="istickedoff">Nothing              -&gt; pure (body, False)</span></span>
+<span class="lineno">  470 </span>
+<span class="lineno">  471 </span>cancelAsk :: AskReplyStore -&gt; AskId -&gt; IO Bool
+<span class="lineno">  472 </span><span class="decl"><span class="istickedoff">cancelAsk store qid = do</span>
+<span class="lineno">  473 </span><span class="spaces">  </span><span class="istickedoff">mPa &lt;- atomically $ do</span>
+<span class="lineno">  474 </span><span class="spaces">    </span><span class="istickedoff">m &lt;- readTVar (arsPending store)</span>
+<span class="lineno">  475 </span><span class="spaces">    </span><span class="istickedoff">case Map.lookup qid m of</span>
+<span class="lineno">  476 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; pure Nothing</span>
+<span class="lineno">  477 </span><span class="spaces">      </span><span class="istickedoff">Just pa -&gt; do</span>
+<span class="lineno">  478 </span><span class="spaces">        </span><span class="istickedoff">won &lt;- tryPutTMVar (paSlot pa) (Left AoCancelled)</span>
+<span class="lineno">  479 </span><span class="spaces">        </span><span class="istickedoff">if <span class="tickonlytrue">won</span></span>
+<span class="lineno">  480 </span><span class="spaces">          </span><span class="istickedoff">then writeTVar (arsPending store) <span class="nottickedoff">(Map.delete qid m)</span> &gt;&gt; pure (Just <span class="nottickedoff">pa</span>)</span>
+<span class="lineno">  481 </span><span class="spaces">          </span><span class="istickedoff">else <span class="nottickedoff">pure Nothing</span></span>
+<span class="lineno">  482 </span><span class="spaces">  </span><span class="istickedoff">pure (case mPa of Just _ -&gt; True; Nothing -&gt; False)</span></span>
+<span class="lineno">  483 </span>
+<span class="lineno">  484 </span>cancelSessionAsks :: AskReplyStore -&gt; SessionId -&gt; IO ()
+<span class="lineno">  485 </span><span class="decl"><span class="istickedoff">cancelSessionAsks store sid = do</span>
+<span class="lineno">  486 </span><span class="spaces">  </span><span class="istickedoff">toCancel &lt;- atomically $ do</span>
+<span class="lineno">  487 </span><span class="spaces">    </span><span class="istickedoff">m &lt;- readTVar (arsPending store)</span>
+<span class="lineno">  488 </span><span class="spaces">    </span><span class="istickedoff">let matching = Map.filter (\pa -&gt; paSession pa == sid) m</span>
+<span class="lineno">  489 </span><span class="spaces">        </span><span class="istickedoff">remaining = Map.difference m matching</span>
+<span class="lineno">  490 </span><span class="spaces">    </span><span class="istickedoff">writeTVar (arsPending store) remaining</span>
+<span class="lineno">  491 </span><span class="spaces">    </span><span class="istickedoff">pure (Map.elems matching)</span>
+<span class="lineno">  492 </span><span class="spaces">  </span><span class="istickedoff">mapM_ (\pa -&gt; atomically (void (tryPutTMVar (paSlot pa) (Left AoCancelled)))) toCancel</span></span>
+<span class="lineno">  493 </span>
+<span class="lineno">  494 </span>pendingForSession
+<span class="lineno">  495 </span>  :: AskReplyStore -&gt; SessionId
+<span class="lineno">  496 </span>  -&gt; IO [PendingQuestionInfo]
+<span class="lineno">  497 </span><span class="decl"><span class="istickedoff">pendingForSession store sid =</span>
+<span class="lineno">  498 </span><span class="spaces">  </span><span class="istickedoff">map (\pa -&gt; PendingQuestionInfo</span>
+<span class="lineno">  499 </span><span class="spaces">              </span><span class="istickedoff">{ pqiId = paId pa</span>
+<span class="lineno">  500 </span><span class="spaces">              </span><span class="istickedoff">, pqiKind = paKind pa</span>
+<span class="lineno">  501 </span><span class="spaces">              </span><span class="istickedoff">, pqiSession = paSession pa</span>
+<span class="lineno">  502 </span><span class="spaces">              </span><span class="istickedoff">, pqiQuestion = paQuestion pa</span>
+<span class="lineno">  503 </span><span class="spaces">              </span><span class="istickedoff">, pqiCreatedAt = paCreatedAt pa</span>
+<span class="lineno">  504 </span><span class="spaces">              </span><span class="istickedoff">, pqiMeta = paMeta pa</span>
+<span class="lineno">  505 </span><span class="spaces">              </span><span class="istickedoff">, pqiOptions = paOptions pa</span>
+<span class="lineno">  506 </span><span class="spaces">              </span><span class="istickedoff">})</span>
+<span class="lineno">  507 </span><span class="spaces">  </span><span class="istickedoff">. filter (\pa -&gt; paSession pa == sid)</span>
+<span class="lineno">  508 </span><span class="spaces">  </span><span class="istickedoff">. Map.elems &lt;$&gt; readTVarIO (arsPending store)</span></span>
+<span class="lineno">  509 </span>
+<span class="lineno">  510 </span>lookupAsk :: AskReplyStore -&gt; AskId -&gt; IO (Maybe (SessionId, Text))
+<span class="lineno">  511 </span><span class="decl"><span class="istickedoff">lookupAsk store qid = do</span>
+<span class="lineno">  512 </span><span class="spaces">  </span><span class="istickedoff">m &lt;- readTVarIO (arsPending store)</span>
+<span class="lineno">  513 </span><span class="spaces">  </span><span class="istickedoff">case Map.lookup qid m of</span>
+<span class="lineno">  514 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure Nothing</span>
+<span class="lineno">  515 </span><span class="spaces">    </span><span class="istickedoff">Just pa -&gt; do</span>
+<span class="lineno">  516 </span><span class="spaces">      </span><span class="istickedoff">mRes &lt;- atomically (tryReadTMVar (paSlot pa))</span>
+<span class="lineno">  517 </span><span class="spaces">      </span><span class="istickedoff">case mRes of</span>
+<span class="lineno">  518 </span><span class="spaces">        </span><span class="istickedoff">Just _  -&gt; <span class="nottickedoff">pure Nothing</span></span>
+<span class="lineno">  519 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; pure (Just (paSession pa, paQuestion pa))</span></span>
+<span class="lineno">  520 </span>
+<span class="lineno">  521 </span>lookupAskKind :: AskReplyStore -&gt; AskId -&gt; IO (Maybe AskKind)
+<span class="lineno">  522 </span><span class="decl"><span class="istickedoff">lookupAskKind store qid = do</span>
+<span class="lineno">  523 </span><span class="spaces">  </span><span class="istickedoff">m &lt;- readTVarIO (arsPending store)</span>
+<span class="lineno">  524 </span><span class="spaces">  </span><span class="istickedoff">pure (paKind &lt;$&gt; Map.lookup qid m)</span></span>
+
+</pre>
+</body>
+</html>

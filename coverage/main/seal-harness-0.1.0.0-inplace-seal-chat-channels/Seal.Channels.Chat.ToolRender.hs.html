@@ -1,0 +1,93 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Channels.Chat.ToolRender
+<span class="lineno">    3 </span>  ( opEmoji
+<span class="lineno">    4 </span>  , formatToolLine
+<span class="lineno">    5 </span>  ) where
+<span class="lineno">    6 </span>
+<span class="lineno">    7 </span>import Data.Set (Set)
+<span class="lineno">    8 </span>import Data.Set qualified as Set
+<span class="lineno">    9 </span>import Data.Text (Text)
+<span class="lineno">   10 </span>import Data.Text qualified as T
+<span class="lineno">   11 </span>
+<span class="lineno">   12 </span>newtype OpName = OpName Text
+<span class="lineno">   13 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Ord</span></span></span></span></span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   14 </span>
+<span class="lineno">   15 </span>formatToolLine :: Set OpName -&gt; Text -&gt; Text -&gt; Text
+<span class="lineno">   16 </span><span class="decl"><span class="istickedoff">formatToolLine secretOps name input =</span>
+<span class="lineno">   17 </span><span class="spaces">  </span><span class="istickedoff">opEmoji name &lt;&gt; &quot; &quot; &lt;&gt; name &lt;&gt; &quot; &quot; &lt;&gt; inputDisplay</span>
+<span class="lineno">   18 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   19 </span><span class="spaces">    </span><span class="istickedoff">inputDisplay</span>
+<span class="lineno">   20 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlyfalse">OpName name `Set.member` secretOps</span> = <span class="nottickedoff">&quot;&lt;redacted&gt;&quot;</span></span>
+<span class="lineno">   21 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = truncateInput input</span>
+<span class="lineno">   22 </span><span class="spaces">    </span><span class="istickedoff">truncateInput t =</span>
+<span class="lineno">   23 </span><span class="spaces">      </span><span class="istickedoff">if <span class="tickonlyfalse">T.length t &gt; 120</span></span>
+<span class="lineno">   24 </span><span class="spaces">        </span><span class="istickedoff">then <span class="nottickedoff">T.take 120 t &lt;&gt; &quot;...&quot;</span></span>
+<span class="lineno">   25 </span><span class="spaces">        </span><span class="istickedoff">else t</span></span>
+<span class="lineno">   26 </span>
+<span class="lineno">   27 </span>opEmoji :: Text -&gt; Text
+<span class="lineno">   28 </span><span class="decl"><span class="istickedoff">opEmoji name = case name of</span>
+<span class="lineno">   29 </span><span class="spaces">  </span><span class="istickedoff">&quot;SHELL_EXEC&quot;       -&gt; &quot;\x1F4BB&quot;</span>
+<span class="lineno">   30 </span><span class="spaces">  </span><span class="istickedoff">&quot;BIN_EXEC&quot;         -&gt; &quot;\x2699\xFE0F&quot;</span>
+<span class="lineno">   31 </span><span class="spaces">  </span><span class="istickedoff">&quot;FILE_READ&quot;        -&gt; <span class="nottickedoff">&quot;\x1F4D6&quot;</span></span>
+<span class="lineno">   32 </span><span class="spaces">  </span><span class="istickedoff">&quot;FILE_WRITE&quot;       -&gt; <span class="nottickedoff">&quot;\x270D\xFE0F&quot;</span></span>
+<span class="lineno">   33 </span><span class="spaces">  </span><span class="istickedoff">&quot;FILE_PATCH&quot;       -&gt; <span class="nottickedoff">&quot;\x1F527&quot;</span></span>
+<span class="lineno">   34 </span><span class="spaces">  </span><span class="istickedoff">&quot;SEARCH_FILES&quot;     -&gt; <span class="nottickedoff">&quot;\x1F50E&quot;</span></span>
+<span class="lineno">   35 </span><span class="spaces">  </span><span class="istickedoff">&quot;WEB_SEARCH&quot;       -&gt; <span class="nottickedoff">&quot;\x1F50D&quot;</span></span>
+<span class="lineno">   36 </span><span class="spaces">  </span><span class="istickedoff">&quot;WEB_FETCH&quot;        -&gt; <span class="nottickedoff">&quot;\x1F4C4&quot;</span></span>
+<span class="lineno">   37 </span><span class="spaces">  </span><span class="istickedoff">&quot;SETUP_REPO&quot;       -&gt; <span class="nottickedoff">&quot;\x1F4E5&quot;</span></span>
+<span class="lineno">   38 </span><span class="spaces">  </span><span class="istickedoff">&quot;SECRET_MANAGE&quot;    -&gt; <span class="nottickedoff">&quot;\x1F5DD&quot;</span></span>
+<span class="lineno">   39 </span><span class="spaces">  </span><span class="istickedoff">&quot;MEMORY_WRITE&quot;     -&gt; <span class="nottickedoff">&quot;\x1F9E0&quot;</span></span>
+<span class="lineno">   40 </span><span class="spaces">  </span><span class="istickedoff">&quot;MEMORY_READ&quot;      -&gt; <span class="nottickedoff">&quot;\x1F9E0&quot;</span></span>
+<span class="lineno">   41 </span><span class="spaces">  </span><span class="istickedoff">&quot;MEMORY_LIST&quot;      -&gt; <span class="nottickedoff">&quot;\x1F9E0&quot;</span></span>
+<span class="lineno">   42 </span><span class="spaces">  </span><span class="istickedoff">&quot;MEMORY_SEARCH&quot;    -&gt; <span class="nottickedoff">&quot;\x1F9E0&quot;</span></span>
+<span class="lineno">   43 </span><span class="spaces">  </span><span class="istickedoff">&quot;MEMORY_ARCHIVE&quot;   -&gt; <span class="nottickedoff">&quot;\x1F9E0&quot;</span></span>
+<span class="lineno">   44 </span><span class="spaces">  </span><span class="istickedoff">&quot;MEMORY_MANAGE&quot;    -&gt; &quot;\x1F9E0&quot;</span>
+<span class="lineno">   45 </span><span class="spaces">  </span><span class="istickedoff">&quot;SKILL_WRITE&quot;      -&gt; <span class="nottickedoff">&quot;\x1F4DD&quot;</span></span>
+<span class="lineno">   46 </span><span class="spaces">  </span><span class="istickedoff">&quot;SKILL_LOAD&quot;       -&gt; <span class="nottickedoff">&quot;\x1F4DA&quot;</span></span>
+<span class="lineno">   47 </span><span class="spaces">  </span><span class="istickedoff">&quot;SKILL_LIST&quot;       -&gt; <span class="nottickedoff">&quot;\x1F4DA&quot;</span></span>
+<span class="lineno">   48 </span><span class="spaces">  </span><span class="istickedoff">&quot;SKILL_DELETE&quot;     -&gt; <span class="nottickedoff">&quot;\x1F4DA&quot;</span></span>
+<span class="lineno">   49 </span><span class="spaces">  </span><span class="istickedoff">&quot;SKILL_MANAGE&quot;     -&gt; <span class="nottickedoff">&quot;\x1F4DA&quot;</span></span>
+<span class="lineno">   50 </span><span class="spaces">  </span><span class="istickedoff">&quot;AGENT_DEF_WRITE&quot;  -&gt; <span class="nottickedoff">&quot;\x1F916&quot;</span></span>
+<span class="lineno">   51 </span><span class="spaces">  </span><span class="istickedoff">&quot;AGENT_DEF_READ&quot;   -&gt; <span class="nottickedoff">&quot;\x1F916&quot;</span></span>
+<span class="lineno">   52 </span><span class="spaces">  </span><span class="istickedoff">&quot;AGENT_DEF_LIST&quot;   -&gt; <span class="nottickedoff">&quot;\x1F916&quot;</span></span>
+<span class="lineno">   53 </span><span class="spaces">  </span><span class="istickedoff">&quot;AGENT_DEF_DELETE&quot; -&gt; <span class="nottickedoff">&quot;\x1F916&quot;</span></span>
+<span class="lineno">   54 </span><span class="spaces">  </span><span class="istickedoff">&quot;AGENT_DEF_MANAGE&quot; -&gt; <span class="nottickedoff">&quot;\x1F916&quot;</span></span>
+<span class="lineno">   55 </span><span class="spaces">  </span><span class="istickedoff">&quot;AGENT_INSTANCES&quot;  -&gt; <span class="nottickedoff">&quot;\x1F916&quot;</span></span>
+<span class="lineno">   56 </span><span class="spaces">  </span><span class="istickedoff">&quot;AGENT_MANAGE&quot;     -&gt; <span class="nottickedoff">&quot;\x1F916&quot;</span></span>
+<span class="lineno">   57 </span><span class="spaces">  </span><span class="istickedoff">&quot;AGENT_START&quot;      -&gt; <span class="nottickedoff">&quot;\x1F680&quot;</span></span>
+<span class="lineno">   58 </span><span class="spaces">  </span><span class="istickedoff">&quot;AGENT_STATUS&quot;     -&gt; <span class="nottickedoff">&quot;\x1F916&quot;</span></span>
+<span class="lineno">   59 </span><span class="spaces">  </span><span class="istickedoff">&quot;AGENT_STOP&quot;       -&gt; <span class="nottickedoff">&quot;\x1F6D1&quot;</span></span>
+<span class="lineno">   60 </span><span class="spaces">  </span><span class="istickedoff">&quot;AGENT_INTERRUPT&quot;  -&gt; <span class="nottickedoff">&quot;\x270B&quot;</span></span>
+<span class="lineno">   61 </span><span class="spaces">  </span><span class="istickedoff">&quot;SHOW_HUMAN&quot;       -&gt; <span class="nottickedoff">&quot;\x1F4E2&quot;</span></span>
+<span class="lineno">   62 </span><span class="spaces">  </span><span class="istickedoff">&quot;ASK_HUMAN&quot;        -&gt; <span class="nottickedoff">&quot;\x2753&quot;</span></span>
+<span class="lineno">   63 </span><span class="spaces">  </span><span class="istickedoff">&quot;PROCESS_MANAGE&quot;   -&gt; &quot;\x2699\xFE0F&quot;</span>
+<span class="lineno">   64 </span><span class="spaces">  </span><span class="istickedoff">&quot;HARNESS_LIST&quot;     -&gt; <span class="nottickedoff">&quot;\x1F5A5\xFE0F&quot;</span></span>
+<span class="lineno">   65 </span><span class="spaces">  </span><span class="istickedoff">&quot;HARNESS_START&quot;    -&gt; <span class="nottickedoff">&quot;\x1F5A5\xFE0F&quot;</span></span>
+<span class="lineno">   66 </span><span class="spaces">  </span><span class="istickedoff">&quot;HARNESS_STOP&quot;     -&gt; <span class="nottickedoff">&quot;\x1F5A5\xFE0F&quot;</span></span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">&quot;OPCODE_DESCRIBE&quot;  -&gt; <span class="nottickedoff">&quot;\x1F50E&quot;</span></span>
+<span class="lineno">   68 </span><span class="spaces">  </span><span class="istickedoff">&quot;OPCODE_LIST&quot;      -&gt; <span class="nottickedoff">&quot;\x1F4CB&quot;</span></span>
+<span class="lineno">   69 </span><span class="spaces">  </span><span class="istickedoff">&quot;SESSION_MANAGE&quot;   -&gt; <span class="nottickedoff">&quot;\x1F4AC&quot;</span></span>
+<span class="lineno">   70 </span><span class="spaces">  </span><span class="istickedoff">_                  -&gt; &quot;\x26A1&quot;</span></span>
+
+</pre>
+</body>
+</html>

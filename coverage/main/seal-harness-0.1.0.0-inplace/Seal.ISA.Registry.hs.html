@@ -1,0 +1,78 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.ISA.Registry
+<span class="lineno">    3 </span>  ( Registry
+<span class="lineno">    4 </span>  , mkRegistry
+<span class="lineno">    5 </span>  , lookupOp
+<span class="lineno">    6 </span>  , hideOpcodes
+<span class="lineno">    7 </span>  , registryToolDefs
+<span class="lineno">    8 </span>  , registryToolDefs'
+<span class="lineno">    9 </span>  , stubSchema
+<span class="lineno">   10 </span>  , secretOpNames
+<span class="lineno">   11 </span>  , secretOpcodes
+<span class="lineno">   12 </span>  ) where
+<span class="lineno">   13 </span>
+<span class="lineno">   14 </span>import Data.Map.Strict (Map)
+<span class="lineno">   15 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   16 </span>import Data.Set (Set)
+<span class="lineno">   17 </span>import Data.Set qualified as Set
+<span class="lineno">   18 </span>
+<span class="lineno">   19 </span>import Seal.Core.Types (OpName (..))
+<span class="lineno">   20 </span>import Seal.Providers.Class (ToolDefinition (..), stubSchema)
+<span class="lineno">   21 </span>import Seal.ISA.Opcode
+<span class="lineno">   22 </span>
+<span class="lineno">   23 </span>data Registry = Registry (Map OpName Opcode) [Opcode] (Set OpName)
+<span class="lineno">   24 </span>
+<span class="lineno">   25 </span>mkRegistry :: [Opcode] -&gt; Registry
+<span class="lineno">   26 </span><span class="decl"><span class="istickedoff">mkRegistry ops =</span>
+<span class="lineno">   27 </span><span class="spaces">  </span><span class="istickedoff">let dedup = dedupByName Set.empty ops</span>
+<span class="lineno">   28 </span><span class="spaces">        </span><span class="istickedoff">where dedupByName _ [] = []</span>
+<span class="lineno">   29 </span><span class="spaces">              </span><span class="istickedoff">dedupByName acc (o : rest)</span>
+<span class="lineno">   30 </span><span class="spaces">                </span><span class="istickedoff">| opName o `Set.member` acc = dedupByName acc rest</span>
+<span class="lineno">   31 </span><span class="spaces">                </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = o : dedupByName (Set.insert (opName o) acc) rest</span>
+<span class="lineno">   32 </span><span class="spaces">  </span><span class="istickedoff">in Registry (Map.fromList [(opName o, o) | o &lt;- dedup]) dedup Set.empty</span></span>
+<span class="lineno">   33 </span>
+<span class="lineno">   34 </span>lookupOp :: Registry -&gt; OpName -&gt; Maybe Opcode
+<span class="lineno">   35 </span><span class="decl"><span class="istickedoff">lookupOp (Registry m _ _) n = Map.lookup n m</span></span>
+<span class="lineno">   36 </span>
+<span class="lineno">   37 </span>hideOpcodes :: Set OpName -&gt; Registry -&gt; Registry
+<span class="lineno">   38 </span><span class="decl"><span class="istickedoff">hideOpcodes hidden (Registry m order _) = Registry m order hidden</span></span>
+<span class="lineno">   39 </span>
+<span class="lineno">   40 </span>registryToolDefs :: Registry -&gt; [ToolDefinition]
+<span class="lineno">   41 </span><span class="decl"><span class="istickedoff">registryToolDefs = registryToolDefs' False</span></span>
+<span class="lineno">   42 </span>
+<span class="lineno">   43 </span>registryToolDefs' :: Bool -&gt; Registry -&gt; [ToolDefinition]
+<span class="lineno">   44 </span><span class="decl"><span class="istickedoff">registryToolDefs' useStub (Registry _ order hidden) =</span>
+<span class="lineno">   45 </span><span class="spaces">  </span><span class="istickedoff">[ ToolDefinition (opName o) (opDesc o) (if useStub then stubSchema else opInSchema o)</span>
+<span class="lineno">   46 </span><span class="spaces">  </span><span class="istickedoff">| o &lt;- order</span>
+<span class="lineno">   47 </span><span class="spaces">  </span><span class="istickedoff">, not (opName o `Set.member` hidden)</span>
+<span class="lineno">   48 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">   49 </span>
+<span class="lineno">   50 </span>secretOpNames :: Registry -&gt; Set OpName
+<span class="lineno">   51 </span><span class="decl"><span class="istickedoff">secretOpNames (Registry m _ _) =</span>
+<span class="lineno">   52 </span><span class="spaces">  </span><span class="istickedoff">Set.fromList [ opName o | o &lt;- Map.elems m, opName o `Set.member` secretOpcodes ]</span></span>
+<span class="lineno">   53 </span>
+<span class="lineno">   54 </span>secretOpcodes :: Set OpName
+<span class="lineno">   55 </span><span class="decl"><span class="istickedoff">secretOpcodes = Set.fromList [ OpName &quot;SECRET_MANAGE&quot; ]</span></span>
+
+</pre>
+</body>
+</html>

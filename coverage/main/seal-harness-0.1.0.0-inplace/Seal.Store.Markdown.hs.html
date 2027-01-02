@@ -1,0 +1,109 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Store.Markdown
+<span class="lineno">    3 </span>  ( Frontmatter
+<span class="lineno">    4 </span>  , parseFrontmatter
+<span class="lineno">    5 </span>  , renderFrontmatter
+<span class="lineno">    6 </span>  , fmLookup
+<span class="lineno">    7 </span>  , fmLookupList
+<span class="lineno">    8 </span>  , splitFrontmatter
+<span class="lineno">    9 </span>  , splitFrontmatterRaw
+<span class="lineno">   10 </span>  , encodeDoc
+<span class="lineno">   11 </span>  , decodeDoc
+<span class="lineno">   12 </span>  ) where
+<span class="lineno">   13 </span>
+<span class="lineno">   14 </span>import Data.Aeson (Value (..), decode)
+<span class="lineno">   15 </span>import Data.Foldable (toList)
+<span class="lineno">   16 </span>import Data.ByteString.Lazy qualified as BL
+<span class="lineno">   17 </span>import Data.Map.Strict (Map)
+<span class="lineno">   18 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   19 </span>import Data.Text (Text)
+<span class="lineno">   20 </span>import Data.Text qualified as T
+<span class="lineno">   21 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   22 </span>
+<span class="lineno">   23 </span>type Frontmatter = Map Text Text
+<span class="lineno">   24 </span>
+<span class="lineno">   25 </span>splitFrontmatter :: Text -&gt; (Frontmatter, Text)
+<span class="lineno">   26 </span><span class="decl"><span class="istickedoff">splitFrontmatter content =</span>
+<span class="lineno">   27 </span><span class="spaces">  </span><span class="istickedoff">case T.stripPrefix &quot;---&quot; (T.dropWhile (== '\r') content) of</span>
+<span class="lineno">   28 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; (Map.empty, <span class="nottickedoff">content</span>)</span>
+<span class="lineno">   29 </span><span class="spaces">    </span><span class="istickedoff">Just afterOpen -&gt;</span>
+<span class="lineno">   30 </span><span class="spaces">      </span><span class="istickedoff">case T.uncons afterOpen of</span>
+<span class="lineno">   31 </span><span class="spaces">        </span><span class="istickedoff">Just ('\n', rest) -&gt; goBody rest</span>
+<span class="lineno">   32 </span><span class="spaces">        </span><span class="istickedoff">Just ('\r', rest) -&gt; <span class="nottickedoff">goBody (T.drop 1 rest)</span></span>
+<span class="lineno">   33 </span><span class="spaces">        </span><span class="istickedoff">_                 -&gt; <span class="nottickedoff">(Map.empty, content)</span></span>
+<span class="lineno">   34 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   35 </span><span class="spaces">    </span><span class="istickedoff">goBody rest =</span>
+<span class="lineno">   36 </span><span class="spaces">      </span><span class="istickedoff">case T.breakOn &quot;\n---&quot; rest of</span>
+<span class="lineno">   37 </span><span class="spaces">        </span><span class="istickedoff">(fmRaw, afterBreak) -&gt;</span>
+<span class="lineno">   38 </span><span class="spaces">          </span><span class="istickedoff">let fm = parseFrontmatter fmRaw</span>
+<span class="lineno">   39 </span><span class="spaces">              </span><span class="istickedoff">body = case T.stripPrefix &quot;\n---&quot; afterBreak of</span>
+<span class="lineno">   40 </span><span class="spaces">                </span><span class="istickedoff">Nothing   -&gt; <span class="nottickedoff">afterBreak</span></span>
+<span class="lineno">   41 </span><span class="spaces">                </span><span class="istickedoff">Just after -&gt; T.dropWhile (== '\n') after</span>
+<span class="lineno">   42 </span><span class="spaces">          </span><span class="istickedoff">in (fm, body)</span></span>
+<span class="lineno">   43 </span>
+<span class="lineno">   44 </span>splitFrontmatterRaw :: Text -&gt; (Maybe Text, Text)
+<span class="lineno">   45 </span><span class="decl"><span class="istickedoff">splitFrontmatterRaw input =</span>
+<span class="lineno">   46 </span><span class="spaces">  </span><span class="istickedoff">case T.stripPrefix &quot;---\n&quot; input of</span>
+<span class="lineno">   47 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; (Nothing, input)</span>
+<span class="lineno">   48 </span><span class="spaces">    </span><span class="istickedoff">Just rest -&gt;</span>
+<span class="lineno">   49 </span><span class="spaces">      </span><span class="istickedoff">case T.breakOn &quot;\n---\n&quot; rest of</span>
+<span class="lineno">   50 </span><span class="spaces">        </span><span class="istickedoff">(_, &quot;&quot;) -&gt; <span class="nottickedoff">(Nothing, input)</span></span>
+<span class="lineno">   51 </span><span class="spaces">        </span><span class="istickedoff">(inner, afterBreak) -&gt;</span>
+<span class="lineno">   52 </span><span class="spaces">          </span><span class="istickedoff">let body = T.drop (T.length (&quot;\n---\n&quot; :: Text)) afterBreak</span>
+<span class="lineno">   53 </span><span class="spaces">          </span><span class="istickedoff">in (Just inner, body)</span></span>
+<span class="lineno">   54 </span>
+<span class="lineno">   55 </span>parseFrontmatter :: Text -&gt; Frontmatter
+<span class="lineno">   56 </span><span class="decl"><span class="istickedoff">parseFrontmatter block =</span>
+<span class="lineno">   57 </span><span class="spaces">  </span><span class="istickedoff">Map.fromList</span>
+<span class="lineno">   58 </span><span class="spaces">    </span><span class="istickedoff">[ (T.strip k, T.strip v)</span>
+<span class="lineno">   59 </span><span class="spaces">    </span><span class="istickedoff">| line &lt;- T.lines block</span>
+<span class="lineno">   60 </span><span class="spaces">    </span><span class="istickedoff">, <span class="tickonlytrue">not (T.null (T.strip line))</span></span>
+<span class="lineno">   61 </span><span class="spaces">    </span><span class="istickedoff">, <span class="tickonlytrue">not (&quot;#&quot; `T.isPrefixOf` T.strip line)</span></span>
+<span class="lineno">   62 </span><span class="spaces">    </span><span class="istickedoff">, let (k, v) = case T.breakOn &quot;: &quot; line of</span>
+<span class="lineno">   63 </span><span class="spaces">            </span><span class="istickedoff">(kk, vv) | T.null vv -&gt; (kk, &quot;&quot;)</span>
+<span class="lineno">   64 </span><span class="spaces">                     </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; (kk, T.drop 2 vv)</span>
+<span class="lineno">   65 </span><span class="spaces">    </span><span class="istickedoff">]</span></span>
+<span class="lineno">   66 </span>
+<span class="lineno">   67 </span>renderFrontmatter :: Frontmatter -&gt; Text
+<span class="lineno">   68 </span><span class="decl"><span class="istickedoff">renderFrontmatter fm =</span>
+<span class="lineno">   69 </span><span class="spaces">  </span><span class="istickedoff">T.unlines ([&quot;---&quot;] &lt;&gt; [k &lt;&gt; &quot;: &quot; &lt;&gt; v | (k, v) &lt;- Map.toAscList fm] &lt;&gt; [&quot;---&quot;])</span></span>
+<span class="lineno">   70 </span>
+<span class="lineno">   71 </span>fmLookup :: Text -&gt; Frontmatter -&gt; Maybe Text
+<span class="lineno">   72 </span><span class="decl"><span class="istickedoff">fmLookup = Map.lookup</span></span>
+<span class="lineno">   73 </span>
+<span class="lineno">   74 </span>fmLookupList :: Text -&gt; Frontmatter -&gt; Maybe [Text]
+<span class="lineno">   75 </span><span class="decl"><span class="istickedoff">fmLookupList key fm = case Map.lookup key fm of</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="istickedoff">Nothing  -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">   77 </span><span class="spaces">  </span><span class="istickedoff">Just raw -&gt; case decode (BL.fromStrict (TE.encodeUtf8 raw)) of</span>
+<span class="lineno">   78 </span><span class="spaces">    </span><span class="istickedoff">Just (Array xs) -&gt; Just [ t | String t &lt;- toList xs ]</span>
+<span class="lineno">   79 </span><span class="spaces">    </span><span class="istickedoff">_               -&gt; <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">   80 </span>
+<span class="lineno">   81 </span>encodeDoc :: Frontmatter -&gt; Text -&gt; Text
+<span class="lineno">   82 </span><span class="decl"><span class="istickedoff">encodeDoc fm body = renderFrontmatter fm &lt;&gt; &quot;\n&quot; &lt;&gt; body</span></span>
+<span class="lineno">   83 </span>
+<span class="lineno">   84 </span>decodeDoc :: Text -&gt; (Frontmatter, Text)
+<span class="lineno">   85 </span><span class="decl"><span class="istickedoff">decodeDoc = splitFrontmatter</span></span>
+<span class="lineno">   86 </span>
+
+</pre>
+</body>
+</html>

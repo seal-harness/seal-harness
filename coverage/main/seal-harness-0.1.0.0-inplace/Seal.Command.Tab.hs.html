@@ -1,0 +1,217 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Command.Tab
+<span class="lineno">    3 </span>  ( tabCommandSpec
+<span class="lineno">    4 </span>  , TabCloseNotifier
+<span class="lineno">    5 </span>  , noTabCloseNotifier
+<span class="lineno">    6 </span>  , terseGrammarSpec
+<span class="lineno">    7 </span>  , resolveTabName
+<span class="lineno">    8 </span>  ) where
+<span class="lineno">    9 </span>
+<span class="lineno">   10 </span>import Data.Text (Text)
+<span class="lineno">   11 </span>import Options.Applicative
+<span class="lineno">   12 </span>import System.Directory (doesFileExist)
+<span class="lineno">   13 </span>
+<span class="lineno">   14 </span>import Seal.Channel.Caps (ChannelCaps (..))
+<span class="lineno">   15 </span>import Seal.Command.Spec
+<span class="lineno">   16 </span>  ( Availability (..), CommandAction (..), CommandGroup (..), commandAction
+<span class="lineno">   17 </span>  , CommandName (..), CommandSpec (..) )
+<span class="lineno">   18 </span>import Seal.Config.Paths (SealPaths, sessionMetaPath)
+<span class="lineno">   19 </span>import Seal.Core.Types (mkSessionId, sessionIdText)
+<span class="lineno">   20 </span>import Seal.Gateway.Transcript (firstUserMessageSnippet)
+<span class="lineno">   21 </span>import Seal.Handles.Tab (mkTabIndex, TabIndex, TabKind (..), tabIndexToText)
+<span class="lineno">   22 </span>import Seal.Routing.Route (terseSynopsis)
+<span class="lineno">   23 </span>import Seal.Session.Meta (SessionMeta (..))
+<span class="lineno">   24 </span>import Seal.Session.Store (saveSessionMeta)
+<span class="lineno">   25 </span>import Seal.Session.Title (readOwnTitle)
+<span class="lineno">   26 </span>import Seal.Tabs (TabsHandle, insertTabH, removeTabH, renameTabH, focusTabH, snapshotTabs)
+<span class="lineno">   27 </span>import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (..), tabCount)
+<span class="lineno">   28 </span>import Seal.Util.StrictIO (decodeFileStrict)
+<span class="lineno">   29 </span>
+<span class="lineno">   30 </span>type TabCloseNotifier = TabRef -&gt; IO ()
+<span class="lineno">   31 </span>
+<span class="lineno">   32 </span>noTabCloseNotifier :: TabCloseNotifier
+<span class="lineno">   33 </span><span class="decl"><span class="istickedoff">noTabCloseNotifier _ = pure <span class="nottickedoff">()</span></span></span>
+<span class="lineno">   34 </span>
+<span class="lineno">   35 </span>tabCommandSpec :: SealPaths -&gt; TabsHandle -&gt; TabCloseNotifier
+<span class="lineno">   36 </span>               -&gt; IO SessionMeta -&gt; CommandSpec
+<span class="lineno">   37 </span><span class="decl"><span class="istickedoff">tabCommandSpec paths h closeNotifier mint = CommandSpec</span>
+<span class="lineno">   38 </span><span class="spaces">  </span><span class="istickedoff">{ csName         = CommandName &quot;tab&quot;</span>
+<span class="lineno">   39 </span><span class="spaces">  </span><span class="istickedoff">, csAliases      = <span class="nottickedoff">[]</span></span>
+<span class="lineno">   40 </span><span class="spaces">  </span><span class="istickedoff">, csGroup        = GroupGeneral</span>
+<span class="lineno">   41 </span><span class="spaces">  </span><span class="istickedoff">, csSynopsis     = &quot;Show current tab, or manage tabs (list/new/close/focus/resume/rename)&quot;</span>
+<span class="lineno">   42 </span><span class="spaces">  </span><span class="istickedoff">, csParserInfo   = tabParserInfo paths h closeNotifier mint</span>
+<span class="lineno">   43 </span><span class="spaces">  </span><span class="istickedoff">, csAvailability = <span class="nottickedoff">AlwaysAvailable</span></span>
+<span class="lineno">   44 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>terseGrammarSpec :: CommandSpec
+<span class="lineno">   47 </span><span class="decl"><span class="istickedoff">terseGrammarSpec = CommandSpec</span>
+<span class="lineno">   48 </span><span class="spaces">  </span><span class="istickedoff">{ csName         = CommandName &quot;N&quot;</span>
+<span class="lineno">   49 </span><span class="spaces">  </span><span class="istickedoff">, csAliases      = <span class="nottickedoff">[]</span></span>
+<span class="lineno">   50 </span><span class="spaces">  </span><span class="istickedoff">, csGroup        = GroupGeneral</span>
+<span class="lineno">   51 </span><span class="spaces">  </span><span class="istickedoff">, csSynopsis     = terseSynopsis</span>
+<span class="lineno">   52 </span><span class="spaces">  </span><span class="istickedoff">, csParserInfo   = <span class="nottickedoff">info (pure (commandAction (const (pure ())))) (progDesc &quot;Terse tab switching&quot;)</span></span>
+<span class="lineno">   53 </span><span class="spaces">  </span><span class="istickedoff">, csAvailability = <span class="nottickedoff">AlwaysAvailable</span></span>
+<span class="lineno">   54 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">   55 </span>
+<span class="lineno">   56 </span>tabParserInfo :: SealPaths -&gt; TabsHandle -&gt; TabCloseNotifier
+<span class="lineno">   57 </span>              -&gt; IO SessionMeta -&gt; ParserInfo CommandAction
+<span class="lineno">   58 </span><span class="decl"><span class="istickedoff">tabParserInfo paths h closeNotifier mint =</span>
+<span class="lineno">   59 </span><span class="spaces">  </span><span class="istickedoff">info (tabParser paths h closeNotifier mint &lt;**&gt; helper)</span>
+<span class="lineno">   60 </span><span class="spaces">    </span><span class="istickedoff">(  progDesc <span class="nottickedoff">&quot;Manage tabs&quot;</span></span>
+<span class="lineno">   61 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; header   <span class="nottickedoff">&quot;tab — manage tabs (new/list/close/focus/resume/rename)&quot;</span></span>
+<span class="lineno">   62 </span><span class="spaces">    </span><span class="istickedoff">)</span></span>
+<span class="lineno">   63 </span>
+<span class="lineno">   64 </span>tabParser :: SealPaths -&gt; TabsHandle -&gt; TabCloseNotifier
+<span class="lineno">   65 </span>          -&gt; IO SessionMeta -&gt; Parser CommandAction
+<span class="lineno">   66 </span><span class="decl"><span class="istickedoff">tabParser paths h closeNotifier mint = hsubparser</span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">$  command &quot;list&quot;   (info (pure (listCmd paths h))   (progDesc <span class="nottickedoff">&quot;List all tabs&quot;</span>))</span>
+<span class="lineno">   68 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; command &quot;new&quot;    (info (newCmd paths h mint &lt;$&gt; optional kindArg)</span>
+<span class="lineno">   69 </span><span class="spaces">                                 </span><span class="istickedoff">(progDesc <span class="nottickedoff">&quot;Create a new tab bound to a fresh session&quot;</span>))</span>
+<span class="lineno">   70 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; command &quot;close&quot;  (info (closeCmd h closeNotifier &lt;$&gt; tabIndexArg &lt;*&gt; forceFlag)</span>
+<span class="lineno">   71 </span><span class="spaces">                                 </span><span class="istickedoff">(progDesc <span class="nottickedoff">&quot;Close a tab by index (compacts the list)&quot;</span>))</span>
+<span class="lineno">   72 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; command &quot;focus&quot;  (info (focusCmd h &lt;$&gt; tabIndexArg)</span>
+<span class="lineno">   73 </span><span class="spaces">                                 </span><span class="istickedoff">(progDesc <span class="nottickedoff">&quot;Focus a tab by index&quot;</span>))</span>
+<span class="lineno">   74 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; command &quot;resume&quot; (info (resumeCmd h &lt;$&gt; sessionArg)</span>
+<span class="lineno">   75 </span><span class="spaces">                                 </span><span class="istickedoff">(progDesc <span class="nottickedoff">&quot;Resume a session into a new tab&quot;</span>))</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; command &quot;rename&quot; (info (renameCmd h &lt;$&gt; tabIndexArg &lt;*&gt; nameArg)</span>
+<span class="lineno">   77 </span><span class="spaces">                                 </span><span class="istickedoff">(progDesc <span class="nottickedoff">&quot;Rename a tab by index&quot;</span>))</span>
+<span class="lineno">   78 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; metavar <span class="nottickedoff">&quot;COMMAND&quot;</span></span></span>
+<span class="lineno">   79 </span>
+<span class="lineno">   80 </span>listCmd :: SealPaths -&gt; TabsHandle -&gt; CommandAction
+<span class="lineno">   81 </span><span class="decl"><span class="istickedoff">listCmd paths h = commandAction $ \caps -&gt; do</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">tl &lt;- snapshotTabs h</span>
+<span class="lineno">   83 </span><span class="spaces">  </span><span class="istickedoff">if tabCount tl == 0</span>
+<span class="lineno">   84 </span><span class="spaces">    </span><span class="istickedoff">then ccSend caps &quot;no tabs&quot;</span>
+<span class="lineno">   85 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">   86 </span><span class="spaces">      </span><span class="istickedoff">names &lt;- mapM (resolveTabName paths) (tlTabs tl)</span>
+<span class="lineno">   87 </span><span class="spaces">      </span><span class="istickedoff">mapM_ (ccSend caps . uncurry renderTabLine) (zip names (tlTabs tl))</span></span>
+<span class="lineno">   88 </span>
+<span class="lineno">   89 </span>resolveTabName :: SealPaths -&gt; Tab -&gt; IO (Maybe Text)
+<span class="lineno">   90 </span><span class="decl"><span class="istickedoff">resolveTabName paths t</span>
+<span class="lineno">   91 </span><span class="spaces">  </span><span class="istickedoff">| Just label &lt;- tLabel t = pure (Just label)</span>
+<span class="lineno">   92 </span><span class="spaces">  </span><span class="istickedoff">| BoundSession sid &lt;- tRef t = do</span>
+<span class="lineno">   93 </span><span class="spaces">      </span><span class="istickedoff">let mp = sessionMetaPath paths sid</span>
+<span class="lineno">   94 </span><span class="spaces">      </span><span class="istickedoff">exists &lt;- doesFileExist mp</span>
+<span class="lineno">   95 </span><span class="spaces">      </span><span class="istickedoff">if not exists</span>
+<span class="lineno">   96 </span><span class="spaces">        </span><span class="istickedoff">then pure Nothing</span>
+<span class="lineno">   97 </span><span class="spaces">        </span><span class="istickedoff">else do</span>
+<span class="lineno">   98 </span><span class="spaces">          </span><span class="istickedoff">mMeta &lt;- decodeFileStrict mp :: IO (Maybe SessionMeta)</span>
+<span class="lineno">   99 </span><span class="spaces">          </span><span class="istickedoff">case mMeta &gt;&gt;= smDescription of</span>
+<span class="lineno">  100 </span><span class="spaces">            </span><span class="istickedoff">Just desc -&gt; pure (Just desc)</span>
+<span class="lineno">  101 </span><span class="spaces">            </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">  102 </span><span class="spaces">              </span><span class="istickedoff">mOwn &lt;- readOwnTitle paths sid</span>
+<span class="lineno">  103 </span><span class="spaces">              </span><span class="istickedoff">case mOwn of</span>
+<span class="lineno">  104 </span><span class="spaces">                </span><span class="istickedoff">Just title -&gt; pure (Just title)</span>
+<span class="lineno">  105 </span><span class="spaces">                </span><span class="istickedoff">Nothing    -&gt; firstUserMessageSnippet paths sid</span>
+<span class="lineno">  106 </span><span class="spaces">  </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> = <span class="nottickedoff">pure Nothing</span></span></span>
+<span class="lineno">  107 </span>
+<span class="lineno">  108 </span>newCmd :: SealPaths -&gt; TabsHandle -&gt; IO SessionMeta -&gt; Maybe Text -&gt; CommandAction
+<span class="lineno">  109 </span><span class="decl"><span class="istickedoff">newCmd paths h mint _mKind = commandAction $ \caps -&gt; do</span>
+<span class="lineno">  110 </span><span class="spaces">  </span><span class="istickedoff">meta &lt;- mint</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">r &lt;- insertTabH h (BoundSession (smId meta)) KindProvider Nothing</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">case r of</span>
+<span class="lineno">  113 </span><span class="spaces">    </span><span class="istickedoff">Left e  -&gt; ccSend caps (&quot;tab new failed: &quot; &lt;&gt; e)</span>
+<span class="lineno">  114 </span><span class="spaces">    </span><span class="istickedoff">Right i -&gt; do</span>
+<span class="lineno">  115 </span><span class="spaces">      </span><span class="istickedoff">saveSessionMeta paths meta</span>
+<span class="lineno">  116 </span><span class="spaces">      </span><span class="istickedoff">ccSend caps (&quot;tab &quot; &lt;&gt; tabIndexToText i &lt;&gt; &quot; created&quot;)</span></span>
+<span class="lineno">  117 </span>
+<span class="lineno">  118 </span>closeCmd :: TabsHandle -&gt; TabCloseNotifier -&gt; Int -&gt; Bool -&gt; CommandAction
+<span class="lineno">  119 </span><span class="decl"><span class="istickedoff">closeCmd h closeNotifier idx force = commandAction $ \caps -&gt; do</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="istickedoff">case mkTabIndex idx of</span>
+<span class="lineno">  121 </span><span class="spaces">    </span><span class="istickedoff">Left e  -&gt; <span class="nottickedoff">ccSend caps (&quot;invalid index: &quot; &lt;&gt; e)</span></span>
+<span class="lineno">  122 </span><span class="spaces">    </span><span class="istickedoff">Right i -&gt; do</span>
+<span class="lineno">  123 </span><span class="spaces">      </span><span class="istickedoff">mRef &lt;- tabRefAtIndex h i</span>
+<span class="lineno">  124 </span><span class="spaces">      </span><span class="istickedoff">r &lt;- removeTabH h i</span>
+<span class="lineno">  125 </span><span class="spaces">      </span><span class="istickedoff">case r of</span>
+<span class="lineno">  126 </span><span class="spaces">        </span><span class="istickedoff">Left e  -&gt; if force then ccSend caps (&quot;force close: &quot; &lt;&gt; e) else ccSend caps (&quot;close failed: &quot; &lt;&gt; e)</span>
+<span class="lineno">  127 </span><span class="spaces">        </span><span class="istickedoff">Right _ -&gt; do</span>
+<span class="lineno">  128 </span><span class="spaces">          </span><span class="istickedoff">ccSend caps (&quot;tab &quot; &lt;&gt; tabIndexToText i &lt;&gt; &quot; closed&quot;)</span>
+<span class="lineno">  129 </span><span class="spaces">          </span><span class="istickedoff">maybe <span class="nottickedoff">(pure ())</span> closeNotifier mRef</span></span>
+<span class="lineno">  130 </span>
+<span class="lineno">  131 </span>tabRefAtIndex :: TabsHandle -&gt; Seal.Handles.Tab.TabIndex -&gt; IO (Maybe TabRef)
+<span class="lineno">  132 </span><span class="decl"><span class="istickedoff">tabRefAtIndex h i = do</span>
+<span class="lineno">  133 </span><span class="spaces">  </span><span class="istickedoff">tl &lt;- snapshotTabs h</span>
+<span class="lineno">  134 </span><span class="spaces">  </span><span class="istickedoff">pure (tRef &lt;$&gt; lookupTab tl i)</span>
+<span class="lineno">  135 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  136 </span><span class="spaces">    </span><span class="istickedoff">lookupTab tl idx = go (tlTabs tl)</span>
+<span class="lineno">  137 </span><span class="spaces">      </span><span class="istickedoff">where</span>
+<span class="lineno">  138 </span><span class="spaces">        </span><span class="istickedoff">go [] = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  139 </span><span class="spaces">        </span><span class="istickedoff">go (t:rest) | <span class="tickonlytrue">tIndex t == idx</span> = Just t</span>
+<span class="lineno">  140 </span><span class="spaces">                    </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span>       = <span class="nottickedoff">go rest</span></span></span>
+<span class="lineno">  141 </span>
+<span class="lineno">  142 </span>focusCmd :: TabsHandle -&gt; Int -&gt; CommandAction
+<span class="lineno">  143 </span><span class="decl"><span class="istickedoff">focusCmd h idx = commandAction $ \caps -&gt; do</span>
+<span class="lineno">  144 </span><span class="spaces">  </span><span class="istickedoff">case mkTabIndex idx of</span>
+<span class="lineno">  145 </span><span class="spaces">    </span><span class="istickedoff">Left e  -&gt; <span class="nottickedoff">ccSend caps (&quot;invalid index: &quot; &lt;&gt; e)</span></span>
+<span class="lineno">  146 </span><span class="spaces">    </span><span class="istickedoff">Right i -&gt; do</span>
+<span class="lineno">  147 </span><span class="spaces">      </span><span class="istickedoff">r &lt;- focusTabH h i</span>
+<span class="lineno">  148 </span><span class="spaces">      </span><span class="istickedoff">case r of</span>
+<span class="lineno">  149 </span><span class="spaces">        </span><span class="istickedoff">Left e  -&gt; <span class="nottickedoff">ccSend caps (&quot;focus failed: &quot; &lt;&gt; e)</span></span>
+<span class="lineno">  150 </span><span class="spaces">        </span><span class="istickedoff">Right _ -&gt; ccSend caps (&quot;focused tab &quot; &lt;&gt; tabIndexToText i)</span></span>
+<span class="lineno">  151 </span>
+<span class="lineno">  152 </span>resumeCmd :: TabsHandle -&gt; Text -&gt; CommandAction
+<span class="lineno">  153 </span><span class="decl"><span class="istickedoff">resumeCmd h sidText = commandAction $ \caps -&gt; do</span>
+<span class="lineno">  154 </span><span class="spaces">  </span><span class="istickedoff">case mkSessionId sidText of</span>
+<span class="lineno">  155 </span><span class="spaces">    </span><span class="istickedoff">Left e  -&gt; <span class="nottickedoff">ccSend caps (&quot;invalid session id: &quot; &lt;&gt; e)</span></span>
+<span class="lineno">  156 </span><span class="spaces">    </span><span class="istickedoff">Right s -&gt; do</span>
+<span class="lineno">  157 </span><span class="spaces">      </span><span class="istickedoff">r &lt;- insertTabH h (BoundSession s) <span class="nottickedoff">KindAi</span> <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  158 </span><span class="spaces">      </span><span class="istickedoff">case r of</span>
+<span class="lineno">  159 </span><span class="spaces">        </span><span class="istickedoff">Left e  -&gt; <span class="nottickedoff">ccSend caps (&quot;resume failed: &quot; &lt;&gt; e)</span></span>
+<span class="lineno">  160 </span><span class="spaces">        </span><span class="istickedoff">Right i -&gt; ccSend caps (&quot;tab &quot; &lt;&gt; tabIndexToText i &lt;&gt; &quot; resumed&quot;)</span></span>
+<span class="lineno">  161 </span>
+<span class="lineno">  162 </span>renameCmd :: TabsHandle -&gt; Int -&gt; Text -&gt; CommandAction
+<span class="lineno">  163 </span><span class="decl"><span class="istickedoff">renameCmd h idx name = commandAction $ \caps -&gt; do</span>
+<span class="lineno">  164 </span><span class="spaces">  </span><span class="istickedoff">case mkTabIndex idx of</span>
+<span class="lineno">  165 </span><span class="spaces">    </span><span class="istickedoff">Left e  -&gt; <span class="nottickedoff">ccSend caps (&quot;invalid index: &quot; &lt;&gt; e)</span></span>
+<span class="lineno">  166 </span><span class="spaces">    </span><span class="istickedoff">Right i -&gt; do</span>
+<span class="lineno">  167 </span><span class="spaces">      </span><span class="istickedoff">r &lt;- renameTabH h i name</span>
+<span class="lineno">  168 </span><span class="spaces">      </span><span class="istickedoff">case r of</span>
+<span class="lineno">  169 </span><span class="spaces">        </span><span class="istickedoff">Left e  -&gt; ccSend caps (&quot;rename failed: &quot; &lt;&gt; e)</span>
+<span class="lineno">  170 </span><span class="spaces">        </span><span class="istickedoff">Right _ -&gt; ccSend caps (&quot;tab &quot; &lt;&gt; tabIndexToText i &lt;&gt; &quot; renamed to &quot; &lt;&gt; name)</span></span>
+<span class="lineno">  171 </span>
+<span class="lineno">  172 </span>renderTabLine :: Maybe Text -&gt; Tab -&gt; Text
+<span class="lineno">  173 </span><span class="decl"><span class="istickedoff">renderTabLine mName t =</span>
+<span class="lineno">  174 </span><span class="spaces">  </span><span class="istickedoff">tabIndexToText (tIndex t) &lt;&gt; &quot;  &quot;</span>
+<span class="lineno">  175 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; maybe &quot;&quot; (&quot;  &quot; &lt;&gt;) mName</span>
+<span class="lineno">  176 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; &quot;  &quot; &lt;&gt; refText (tRef t)</span>
+<span class="lineno">  177 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  178 </span><span class="spaces">    </span><span class="istickedoff">refText (BoundSession s)  = &quot;session:&quot; &lt;&gt; sessionIdText s</span>
+<span class="lineno">  179 </span><span class="spaces">    </span><span class="istickedoff">refText (BoundHarness _)  = <span class="nottickedoff">&quot;harness:&lt;id&gt;&quot;</span></span></span>
+<span class="lineno">  180 </span>
+<span class="lineno">  181 </span>kindArg :: Parser Text
+<span class="lineno">  182 </span><span class="decl"><span class="istickedoff">kindArg = strArgument (metavar <span class="nottickedoff">&quot;KIND&quot;</span> &lt;&gt; help <span class="nottickedoff">&quot;Tab kind (ai|provider|harness|shell|ssh|tmux)&quot;</span>)</span></span>
+<span class="lineno">  183 </span>
+<span class="lineno">  184 </span>tabIndexArg :: Parser Int
+<span class="lineno">  185 </span><span class="decl"><span class="istickedoff">tabIndexArg = argument auto (metavar <span class="nottickedoff">&quot;N&quot;</span> &lt;&gt; help <span class="nottickedoff">&quot;Tab index (0-655; the terse form is also accepted via /N)&quot;</span>)</span></span>
+<span class="lineno">  186 </span>
+<span class="lineno">  187 </span>sessionArg :: Parser Text
+<span class="lineno">  188 </span><span class="decl"><span class="istickedoff">sessionArg = strArgument (metavar <span class="nottickedoff">&quot;SESSION_ID&quot;</span> &lt;&gt; help <span class="nottickedoff">&quot;Session id to resume&quot;</span>)</span></span>
+<span class="lineno">  189 </span>
+<span class="lineno">  190 </span>nameArg :: Parser Text
+<span class="lineno">  191 </span><span class="decl"><span class="istickedoff">nameArg = strArgument (metavar <span class="nottickedoff">&quot;NAME&quot;</span> &lt;&gt; help <span class="nottickedoff">&quot;New tab name&quot;</span>)</span></span>
+<span class="lineno">  192 </span>
+<span class="lineno">  193 </span>forceFlag :: Parser Bool
+<span class="lineno">  194 </span><span class="decl"><span class="istickedoff">forceFlag = switch (long &quot;force&quot; &lt;&gt; help <span class="nottickedoff">&quot;Force the operation even if it would fail&quot;</span>)</span></span>
+
+</pre>
+</body>
+</html>

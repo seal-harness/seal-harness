@@ -1,0 +1,1125 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE LambdaCase #-}
+<span class="lineno">    2 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    3 </span>module Seal.Gateway.Send
+<span class="lineno">    4 </span>  ( SendDeps (..)
+<span class="lineno">    5 </span>  , SendOutcome (..)
+<span class="lineno">    6 </span>  , sendOutcomeJson
+<span class="lineno">    7 </span>  , sendOutcomeJsonForTurn
+<span class="lineno">    8 </span>  , handleSend
+<span class="lineno">    9 </span>  , handleSendTurn
+<span class="lineno">   10 </span>  , handleSendTurnWithAttachments
+<span class="lineno">   11 </span>  , handleSendPlain
+<span class="lineno">   12 </span>  , parseSendAttachments
+<span class="lineno">   13 </span>  , newTurnId
+<span class="lineno">   14 </span>  , mkSendMessageSource
+<span class="lineno">   15 </span>  , mkWebMessageSource
+<span class="lineno">   16 </span>  , mkAgentMessageSource
+<span class="lineno">   17 </span>  , parseSendBody
+<span class="lineno">   18 </span>  , SendMode (..)
+<span class="lineno">   19 </span>  , parseSendMode
+<span class="lineno">   20 </span>  , plainTurn
+<span class="lineno">   21 </span>  , plainTurnWithCaps
+<span class="lineno">   22 </span>  , handleSetupRepo
+<span class="lineno">   23 </span>  , setupRepoInput
+<span class="lineno">   24 </span>  , validateSetupRepoArgs
+<span class="lineno">   25 </span>  , ensureTabForSession
+<span class="lineno">   26 </span>  , handleAnswerDelivery
+<span class="lineno">   27 </span>  , handleAnswerTextDelivery
+<span class="lineno">   28 </span>  , parseAnswerBody
+<span class="lineno">   29 </span>  , handleAskCancel
+<span class="lineno">   30 </span>  , cancelSessionQuestions
+<span class="lineno">   31 </span>  , webCallDispatcher
+<span class="lineno">   32 </span>  , sendSubagentAgain
+<span class="lineno">   33 </span>  , mkWebTurnDeps
+<span class="lineno">   34 </span>  , mkWebTurnDepsFor
+<span class="lineno">   35 </span>  , mkHostKeyAdoptionWeb
+<span class="lineno">   36 </span>  , parseTrustReply
+<span class="lineno">   37 </span>  , hostKeyConfirmWeb
+<span class="lineno">   38 </span>  , webAskCaps
+<span class="lineno">   39 </span>  , webTurnCaps
+<span class="lineno">   40 </span>  -- Exported for the session-mark negative test: a synthetic wake-up turn
+<span class="lineno">   41 </span>  -- must not reactivate a parked session (design §5.1, §9.2).
+<span class="lineno">   42 </span>  , wakeIdleSession
+<span class="lineno">   43 </span>  , SessionWakeMutex
+<span class="lineno">   44 </span>  , newSessionWakeMutex
+<span class="lineno">   45 </span>  ) where
+<span class="lineno">   46 </span>
+<span class="lineno">   47 </span>import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar, tryTakeMVar, putMVar)
+<span class="lineno">   48 </span>import Control.Concurrent.STM (TVar, newTVarIO, readTVar, readTVarIO, writeTVar, atomically)
+<span class="lineno">   49 </span>import Control.Exception (finally, onException)
+<span class="lineno">   50 </span>import Control.Monad (unless, void, when)
+<span class="lineno">   51 </span>import Data.Foldable (for_, toList)
+<span class="lineno">   52 </span>import Data.Aeson (Value, object, (.=))
+<span class="lineno">   53 </span>import Data.Aeson qualified as A
+<span class="lineno">   54 </span>import Data.Aeson.Key qualified as Key
+<span class="lineno">   55 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   56 </span>import Data.ByteString.Lazy qualified as BL
+<span class="lineno">   57 </span>import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
+<span class="lineno">   58 </span>import Data.Map.Strict (Map)
+<span class="lineno">   59 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   60 </span>import Data.Maybe (isJust, isNothing)
+<span class="lineno">   61 </span>import Data.Text (Text)
+<span class="lineno">   62 </span>import Data.Text qualified as T
+<span class="lineno">   63 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   64 </span>import System.Timeout (timeout)
+<span class="lineno">   65 </span>import Data.Time (UTCTime, getCurrentTime)
+<span class="lineno">   66 </span>import Network.HTTP.Client (Manager)
+<span class="lineno">   67 </span>import Network.HTTP.Types (mkStatus, statusCode)
+<span class="lineno">   68 </span>
+<span class="lineno">   69 </span>import Seal.Agent.Def.Types (AgentDef)
+<span class="lineno">   70 </span>import Seal.Agent.Injection (idleWakeText)
+<span class="lineno">   71 </span>import Seal.Agent.Runtime.Delegation (ChildProviderInfo)
+<span class="lineno">   72 </span>import Seal.Channels.Chat.RateLimit (StreamProgressConfig (..), shouldEdit)
+<span class="lineno">   73 </span>import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
+<span class="lineno">   74 </span>import Data.Default (def)
+<span class="lineno">   75 </span>import Seal.Channel.Cli
+<span class="lineno">   76 </span>  ( Backends (..) )
+<span class="lineno">   77 </span>import Seal.Command.Provider (ProviderRuntime (..))
+<span class="lineno">   78 </span>import Seal.Command.Call (CallDispatcher, callCommandSpec, renderDispatchError)
+<span class="lineno">   79 </span>import Seal.Command.Skill (skillCommandSpec)
+<span class="lineno">   80 </span>
+<span class="lineno">   81 </span>import Seal.Command.Model (modelCommandSpecForSession, mkModelTranscriptWriter)
+<span class="lineno">   82 </span>import Seal.Command.Stop (stopCommandSpecForSession, mkStopTranscriptWriter)
+<span class="lineno">   83 </span>import Seal.Command.Spec (CommandAction (..), CommandName (..), CommandSpec (..), Registry, mkRegistry, registrySpecs)
+<span class="lineno">   84 </span>import Seal.Config.Paths (SealPaths, configFilePath, sessionLogPath)
+<span class="lineno">   85 </span>import Seal.Config.File
+<span class="lineno">   86 </span>  ( defaultRetrievalMaxScanBytes, loadRuntimeConfig, retrievalMaxScanBytes )
+<span class="lineno">   87 </span>import Seal.Types.Config (defaultConfig)
+<span class="lineno">   88 </span>import Seal.Types.Env (mkEnv)
+<span class="lineno">   89 </span>import Seal.Types.App (runApp)
+<span class="lineno">   90 </span>import Seal.ISA.Opcode (OpResult (..), localBackend, opRun)
+<span class="lineno">   91 </span>import Seal.Core.TurnEngine
+<span class="lineno">   92 </span>  (TurnDeps (..), TurnAdapter (..), TurnFailureNotice,
+<span class="lineno">   93 </span>   TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend,
+<span class="lineno">   94 </span>   shouldAutoTab)
+<span class="lineno">   95 </span>import qualified Seal.Core.TurnEngine as TurnEngine
+<span class="lineno">   96 </span>import Seal.ISA.Ops.Session (SessionSendDeps (..))
+<span class="lineno">   97 </span>import Seal.Core.ChannelKind (ChannelKind (Agent, Background), channelKindFromText)
+<span class="lineno">   98 </span>import Seal.Core.MessageSource (MessageSource (..), mkConversationId, mkMessageSource, mkUserId)
+<span class="lineno">   99 </span>import Seal.Core.Types (ModelId (..), OpName (..), PlainSendRequest (..), SessionId, sessionIdText, SendMode (..), SendPlainOutcome (..))
+<span class="lineno">  100 </span>import Seal.Git.Repo (ConfigRepo)
+<span class="lineno">  101 </span>import Seal.Handles.AskReply
+<span class="lineno">  102 </span>  ( AskId, ApprovalCache, ApprovalScope (..), AskKind (..), AskOutcome (..), QuestionOption (..)
+<span class="lineno">  103 </span>  , AskReply (..), AskReplyStore
+<span class="lineno">  104 </span>  , askGate, askHumanWithOptions, askIdText, cancelAsk, deliverAnswer
+<span class="lineno">  105 </span>  , gateDeliveryWord, lookupAskKind, parseAskId, sentinelCancelled, sentinelTimedOut
+<span class="lineno">  106 </span>  , deliverNextAnswerResolvedId, approvalScopeText, parseApprovalScope
+<span class="lineno">  107 </span>  , cancelSessionAsks, pendingForSession, PendingQuestionInfo (..) )
+<span class="lineno">  108 </span>import Seal.Handles.Transcript (pendingCompletionCount)
+<span class="lineno">  109 </span>import Seal.Handles.Tab (TabKind (KindProvider), tabIndexToText)
+<span class="lineno">  110 </span>import Seal.Ingest (Disposition (..), PreprocessChain, RawInbound (..), ingest)
+<span class="lineno">  111 </span>import Seal.Tabs (TabsHandle, ensureTabForSession, ensureTabUnlessClosed, snapshotTabs)
+<span class="lineno">  112 </span>import Seal.Tabs.Types (Tab (..), TabRef (..), lookupByRef)
+<span class="lineno">  113 </span>import Seal.ISA.Ops.Repo (parseSetupRepoInput)
+<span class="lineno">  114 </span>import Seal.Tools.Args (BranchName, branchNameText)
+<span class="lineno">  115 </span>import Seal.Providers.Class
+<span class="lineno">  116 </span>  ( SomeProvider, ToolResultPart (..) )
+<span class="lineno">  117 </span>import Seal.Harness.Registry (HarnessRegistry)
+<span class="lineno">  118 </span>import Seal.Harness.Tmux (TmuxRunner)
+<span class="lineno">  119 </span>import Seal.Routing.Route (ParseError (..), RoutingDecision (..), route)
+<span class="lineno">  120 </span>import Seal.Gateway.ApiError (apiErrorJson, codeForStatus)
+<span class="lineno">  121 </span>import Seal.Attachment (AttachmentLimits (..), AttachmentRef)
+<span class="lineno">  122 </span>import Seal.Gateway.Attachments
+<span class="lineno">  123 </span>  ( AttachmentError (..), AttachmentStore, attachmentErrorJson, attachmentErrorStatus
+<span class="lineno">  124 </span>  , loadAttachmentLimits, takeAttachments )
+<span class="lineno">  125 </span>import Seal.Gateway.Broadcast
+<span class="lineno">  126 </span>  ( broadcastListsSnapshot, broadcastNeedsYou, broadcastToolCall, broadcastTurnEnded, broadcastTurnPhase
+<span class="lineno">  127 </span>  , broadcastTurnStarting, broadcastTurnsStopping )
+<span class="lineno">  128 </span>import Seal.Gateway.StreamBroker
+<span class="lineno">  129 </span>  ( StreamBroker, BrokerEvent (..), LiveReply (..), TurnEnd (..), TurnPhase (..), broadcast
+<span class="lineno">  130 </span>  , clearLiveReply, setLiveReply )
+<span class="lineno">  131 </span>import Seal.Harness.Id (harnessIdToText, newHarnessId)
+<span class="lineno">  132 </span>import Seal.Gateway.Transcript (firstUserMessageSnippetFast)
+<span class="lineno">  133 </span>import Seal.Config.Machines (machineNameText)
+<span class="lineno">  134 </span>import Seal.ISA.Registry (secretOpcodes)
+<span class="lineno">  135 </span>import Seal.SourceControl.Registry (RepoRegistryHandle)
+<span class="lineno">  136 </span>import Seal.SourceControl.AgentRegistry (AgentRegistryHandle)
+<span class="lineno">  137 </span>import qualified Seal.Security.Policy as Policy (AutonomyLevel (..))
+<span class="lineno">  138 </span>import Seal.Session.ExecCache (SessionExecCache)
+<span class="lineno">  139 </span>import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
+<span class="lineno">  140 </span>import Seal.Session.Store (SessionRuntime (..), reactivateForMessage)
+<span class="lineno">  141 </span>import Seal.Session.Lock
+<span class="lineno">  142 </span>  ( ReplyRegistry, replyFanout, replyFanoutMessage
+<span class="lineno">  143 </span>  , SessionLocks, sessionTurnInFlight )
+<span class="lineno">  144 </span>import Seal.Session.Log (appendSessionLog)
+<span class="lineno">  145 </span>import Seal.Tools.Exec.Abort (SessionAbortRegistry, lookupOrCreateAbortFlag, stopCount)
+<span class="lineno">  146 </span>import Seal.ISA.RepeatDetect (SessionRepeatRegistry)
+<span class="lineno">  147 </span>import Seal.Tools.Exec.HostKeyAdoption
+<span class="lineno">  148 </span>  ( HostKeyAdoption, defaultHostKeyPaths, isSelfKeyBlob, probeHostKey, queryPinnedHost )
+<span class="lineno">  149 </span>import qualified Seal.Tools.Exec.HostKeyAdoption as HKA
+<span class="lineno">  150 </span>import Seal.Tools.Exec.HostKeyAdoption.Internal
+<span class="lineno">  151 </span>  ( AdoptionState, HostKeyAdoptionConfig (..), newHostKeyAdoption )
+<span class="lineno">  152 </span>import Seal.Tools.Exec.Remote (RemoteRunner)
+<span class="lineno">  153 </span>import Seal.ISA.Ops.Agent (AgentWorkerBuilder, agentStartOp)
+<span class="lineno">  154 </span>import Seal.Logging.Logger (SealLogger)
+<span class="lineno">  155 </span>import Seal.Logging.Exceptions (forkIOLogged, withExceptionLogging)
+<span class="lineno">  156 </span>import Seal.Vault.Commands (VaultRuntime (..))
+<span class="lineno">  157 </span>
+<span class="lineno">  158 </span>import Katip (Severity (..), ls)
+<span class="lineno">  159 </span>import Seal.Logging.Global (globalLogIO)
+<span class="lineno">  160 </span>
+<span class="lineno">  161 </span>data SendDeps = SendDeps
+<span class="lineno">  162 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">sdPaths</span></span></span>      :: SealPaths
+<span class="lineno">  163 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdVault</span></span></span>      :: VaultRuntime
+<span class="lineno">  164 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdRepoReg</span></span></span>    :: RepoRegistryHandle
+<span class="lineno">  165 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">sdAgentReg</span></span></span>   :: AgentRegistryHandle
+<span class="lineno">  166 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdProvider</span></span></span>   :: ProviderRuntime
+<span class="lineno">  167 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdSession</span></span></span>    :: SessionRuntime
+<span class="lineno">  168 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdBackends</span></span></span>   :: Backends
+<span class="lineno">  169 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">sdConfigRepo</span></span></span> :: ConfigRepo
+<span class="lineno">  170 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdPreprocess</span></span></span> :: PreprocessChain
+<span class="lineno">  171 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdRegistry</span></span></span>   :: Registry
+<span class="lineno">  172 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdResolve</span></span></span>    :: SessionMeta -&gt; IO (Either Text (SomeProvider, ModelId))
+<span class="lineno">  173 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdAutonomy</span></span></span>   :: Policy.AutonomyLevel
+<span class="lineno">  174 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdBroker</span></span></span>     :: Maybe StreamBroker
+<span class="lineno">  175 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">sdHarnessRegistry</span></span></span> :: HarnessRegistry
+<span class="lineno">  176 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">sdTmuxRunner</span></span></span>  :: TmuxRunner
+<span class="lineno">  177 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">sdHttpManager</span></span></span> :: Maybe Manager
+<span class="lineno">  178 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdAskReply</span></span></span> :: AskReplyStore
+<span class="lineno">  179 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdApprovals</span></span></span> :: ApprovalCache
+<span class="lineno">  180 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdReplies</span></span></span> :: ReplyRegistry
+<span class="lineno">  181 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdLocks</span></span></span> :: SessionLocks
+<span class="lineno">  182 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdAbortReg</span></span></span> :: SessionAbortRegistry
+<span class="lineno">  183 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdRepeatReg</span></span></span> :: SessionRepeatRegistry
+<span class="lineno">  184 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdTabsHandle</span></span></span> :: TabsHandle
+<span class="lineno">  185 </span>    -- ^ The shared tab handle. 'handleSend' auto-tabs the session after a
+<span class="lineno">  186 </span>    -- successful turn (W2 invariant 2: any message sent to a session with
+<span class="lineno">  187 </span>    -- no active tab creates one). Sourced from server-validated 'SessionMeta'
+<span class="lineno">  188 </span>    -- only — never from raw client strings.
+<span class="lineno">  189 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdLogger</span></span></span> :: SealLogger
+<span class="lineno">  190 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdIsRemote</span></span></span> :: Bool
+<span class="lineno">  191 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdExecCache</span></span></span> :: SessionExecCache
+<span class="lineno">  192 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdRemoteRunner</span></span></span> :: Maybe RemoteRunner
+<span class="lineno">  193 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdAttachments</span></span></span> :: AttachmentStore
+<span class="lineno">  194 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdHostKeyAdoption</span></span></span> :: Maybe (SessionId -&gt; IO HostKeyAdoption)
+<span class="lineno">  195 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdMkWorker</span></span></span> :: Maybe AgentWorkerBuilder
+<span class="lineno">  196 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdResolveProviderOverride</span></span></span>
+<span class="lineno">  197 </span>      :: Maybe (AgentDef -&gt; IO (Either Text (SomeProvider, ModelId, ChildProviderInfo)))
+<span class="lineno">  198 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdMkWorkerStubDepth</span></span></span> :: Int
+<span class="lineno">  199 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdWakeMutex</span></span></span> :: SessionWakeMutex
+<span class="lineno">  200 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdTurnComplete</span></span></span> :: SessionId -&gt; Either Text () -&gt; IO ()
+<span class="lineno">  201 </span>    -- ^ Called exactly once when a plain turn settles, with its outcome, so a
+<span class="lineno">  202 </span>    -- caller that spawned the session (the cron fire delegate) can record a
+<span class="lineno">  203 </span>    -- terminal state. Runs in the turn's forked body, including on the path
+<span class="lineno">  204 </span>    -- where the turn threw. No-op for surfaces that do not track turn outcomes.
+<span class="lineno">  205 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdEnableIdleWake</span></span></span> :: Bool
+<span class="lineno">  206 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdOnTurnFailure</span></span></span> :: Maybe (TurnFailureNotice -&gt; IO ())
+<span class="lineno">  207 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sdOnProviderAnswered</span></span></span> :: Maybe (IO ())
+<span class="lineno">  208 </span>  }
+<span class="lineno">  209 </span>
+<span class="lineno">  210 </span>replaceCallSkillSpecs :: Registry -&gt; CommandSpec -&gt; CommandSpec -&gt; CommandSpec -&gt; CommandSpec -&gt; Registry
+<span class="lineno">  211 </span><span class="decl"><span class="istickedoff">replaceCallSkillSpecs baseReg skillSpec callSpec stopSpec modelSpec =</span>
+<span class="lineno">  212 </span><span class="spaces">  </span><span class="istickedoff">mkRegistry (filter notPerRequestSpec (registrySpecs baseReg) &lt;&gt; [skillSpec, callSpec, stopSpec, modelSpec])</span>
+<span class="lineno">  213 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  214 </span><span class="spaces">    </span><span class="istickedoff">notPerRequestSpec s = let CommandName n = csName s in n `notElem` [&quot;call&quot;, &quot;skill&quot;, &quot;stop&quot;, &quot;model&quot;]</span></span>
+<span class="lineno">  215 </span>
+<span class="lineno">  216 </span>mkWebTurnDeps :: SendDeps -&gt; TurnDeps
+<span class="lineno">  217 </span><span class="decl"><span class="istickedoff">mkWebTurnDeps deps = TurnDeps</span>
+<span class="lineno">  218 </span><span class="spaces">  </span><span class="istickedoff">{ tdPaths        = sdPaths deps</span>
+<span class="lineno">  219 </span><span class="spaces">  </span><span class="istickedoff">, tdVault        = sdVault deps</span>
+<span class="lineno">  220 </span><span class="spaces">  </span><span class="istickedoff">, tdProvider     = sdProvider deps</span>
+<span class="lineno">  221 </span><span class="spaces">  </span><span class="istickedoff">, tdResolve      = sdResolve deps</span>
+<span class="lineno">  222 </span><span class="spaces">  </span><span class="istickedoff">, tdRepoReg      = sdRepoReg deps</span>
+<span class="lineno">  223 </span><span class="spaces">  </span><span class="istickedoff">, tdAgentReg     = <span class="nottickedoff">sdAgentReg deps</span></span>
+<span class="lineno">  224 </span><span class="spaces">  </span><span class="istickedoff">, tdAutonomy     = sdAutonomy deps</span>
+<span class="lineno">  225 </span><span class="spaces">  </span><span class="istickedoff">, tdBroker       = sdBroker deps</span>
+<span class="lineno">  226 </span><span class="spaces">  </span><span class="istickedoff">, tdHarnessReg   = <span class="nottickedoff">sdHarnessRegistry deps</span></span>
+<span class="lineno">  227 </span><span class="spaces">  </span><span class="istickedoff">, tdTmuxRunner   = <span class="nottickedoff">sdTmuxRunner deps</span></span>
+<span class="lineno">  228 </span><span class="spaces">  </span><span class="istickedoff">, tdHttpManager  = <span class="nottickedoff">sdHttpManager deps</span></span>
+<span class="lineno">  229 </span><span class="spaces">  </span><span class="istickedoff">, tdApprovals    = sdApprovals deps</span>
+<span class="lineno">  230 </span><span class="spaces">  </span><span class="istickedoff">, tdReplies      = sdReplies deps</span>
+<span class="lineno">  231 </span><span class="spaces">  </span><span class="istickedoff">, tdLocks        = sdLocks deps</span>
+<span class="lineno">  232 </span><span class="spaces">  </span><span class="istickedoff">, tdAbortReg     = sdAbortReg deps</span>
+<span class="lineno">  233 </span><span class="spaces">  </span><span class="istickedoff">, tdRepeatReg    = sdRepeatReg deps</span>
+<span class="lineno">  234 </span><span class="spaces">  </span><span class="istickedoff">, tdTabsHandle   = sdTabsHandle deps</span>
+<span class="lineno">  235 </span><span class="spaces">  </span><span class="istickedoff">, tdLogger       = sdLogger deps</span>
+<span class="lineno">  236 </span><span class="spaces">  </span><span class="istickedoff">, tdIsRemote     = sdIsRemote deps</span>
+<span class="lineno">  237 </span><span class="spaces">  </span><span class="istickedoff">, tdBaseBackends = sdBackends deps</span>
+<span class="lineno">  238 </span><span class="spaces">  </span><span class="istickedoff">, tdExecCache    = sdExecCache deps</span>
+<span class="lineno">  239 </span><span class="spaces">  </span><span class="istickedoff">, tdRemoteRunner = sdRemoteRunner deps</span>
+<span class="lineno">  240 </span><span class="spaces">  </span><span class="istickedoff">, tdHostKeyAdoption = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  241 </span><span class="spaces">  </span><span class="istickedoff">, tdMkWorker    = sdMkWorker deps</span>
+<span class="lineno">  242 </span><span class="spaces">  </span><span class="istickedoff">, tdResolveProviderOverride = sdResolveProviderOverride deps</span>
+<span class="lineno">  243 </span><span class="spaces">  </span><span class="istickedoff">, tdMkWorkerStubDepth = sdMkWorkerStubDepth deps</span>
+<span class="lineno">  244 </span><span class="spaces">  </span><span class="istickedoff">, tdOnIdleCompletion = if sdEnableIdleWake deps then Just (wakeIdleSession deps) else Nothing</span>
+<span class="lineno">  245 </span><span class="spaces">  </span><span class="istickedoff">, tdOnTurnEnd = if sdEnableIdleWake deps then Just (wakeOnPendingCompletions deps) else Nothing</span>
+<span class="lineno">  246 </span><span class="spaces">  </span><span class="istickedoff">, tdOnTurnFailure = sdOnTurnFailure deps</span>
+<span class="lineno">  247 </span><span class="spaces">  </span><span class="istickedoff">, tdOnProviderAnswered = sdOnProviderAnswered deps</span>
+<span class="lineno">  248 </span><span class="spaces">  </span><span class="istickedoff">, tdSessionSend = SessionSendDeps</span>
+<span class="lineno">  249 </span><span class="spaces">      </span><span class="istickedoff">{ ssdSend = Just $ \req -&gt; do</span>
+<span class="lineno">  250 </span><span class="spaces">          </span><span class="istickedoff">tid &lt;- newTurnId</span>
+<span class="lineno">  251 </span><span class="spaces">          </span><span class="istickedoff">handleSendPlain deps tid (psrMode req) (psrTo req)</span>
+<span class="lineno">  252 </span><span class="spaces">            </span><span class="istickedoff">(mkAgentMessageSource (psrFrom req)) (psrMessage req)</span>
+<span class="lineno">  253 </span><span class="spaces">      </span><span class="istickedoff">}</span>
+<span class="lineno">  254 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  255 </span>
+<span class="lineno">  256 </span>mkWebTurnDepsFor :: SendDeps -&gt; SessionId -&gt; IO TurnDeps
+<span class="lineno">  257 </span><span class="decl"><span class="istickedoff">mkWebTurnDepsFor deps sid = do</span>
+<span class="lineno">  258 </span><span class="spaces">  </span><span class="istickedoff">mAdopt &lt;- traverse <span class="nottickedoff">($ sid)</span> (sdHostKeyAdoption deps)</span>
+<span class="lineno">  259 </span><span class="spaces">  </span><span class="istickedoff">pure (mkWebTurnDeps deps) { tdHostKeyAdoption = <span class="nottickedoff">mAdopt</span> }</span></span>
+<span class="lineno">  260 </span>
+<span class="lineno">  261 </span>mkHostKeyAdoptionWeb
+<span class="lineno">  262 </span>  :: AdoptionState -&gt; Maybe StreamBroker -&gt; AskReplyStore
+<span class="lineno">  263 </span>  -&gt; SessionId -&gt; IO HostKeyAdoption
+<span class="lineno">  264 </span><span class="decl"><span class="nottickedoff">mkHostKeyAdoptionWeb st broker store sid =</span>
+<span class="lineno">  265 </span><span class="spaces">  </span><span class="nottickedoff">pure (newHostKeyAdoption st sid HostKeyAdoptionConfig</span>
+<span class="lineno">  266 </span><span class="spaces">    </span><span class="nottickedoff">{ hkcProbe     = probeHostKey</span>
+<span class="lineno">  267 </span><span class="spaces">    </span><span class="nottickedoff">, hkcPinLookup = queryPinnedHost</span>
+<span class="lineno">  268 </span><span class="spaces">    </span><span class="nottickedoff">, hkcSelfKey   = isSelfKeyBlob defaultHostKeyPaths</span>
+<span class="lineno">  269 </span><span class="spaces">    </span><span class="nottickedoff">, hkcConfirm   = confirm</span>
+<span class="lineno">  270 </span><span class="spaces">    </span><span class="nottickedoff">, hkcNotify    = notify</span>
+<span class="lineno">  271 </span><span class="spaces">    </span><span class="nottickedoff">})</span>
+<span class="lineno">  272 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  273 </span><span class="spaces">    </span><span class="nottickedoff">confirm _ = hostKeyConfirmWeb broker store sid</span>
+<span class="lineno">  274 </span><span class="spaces">    </span><span class="nottickedoff">notify _ name =</span>
+<span class="lineno">  275 </span><span class="spaces">      </span><span class="nottickedoff">for_ broker $ \b -&gt; broadcast b (BeEntryRecorded sid (object</span>
+<span class="lineno">  276 </span><span class="spaces">        </span><span class="nottickedoff">[ &quot;id&quot; .= (&quot;adoption-&quot; &lt;&gt; machineNameText name)</span>
+<span class="lineno">  277 </span><span class="spaces">        </span><span class="nottickedoff">, &quot;role&quot; .= (&quot;assistant&quot; :: Text)</span>
+<span class="lineno">  278 </span><span class="spaces">        </span><span class="nottickedoff">, &quot;content&quot; .= (&quot;pinned host key for machine \&quot;&quot; &lt;&gt; machineNameText name &lt;&gt; &quot;\&quot;.&quot;)</span>
+<span class="lineno">  279 </span><span class="spaces">        </span><span class="nottickedoff">]))</span></span>
+<span class="lineno">  280 </span>
+<span class="lineno">  281 </span>hostKeyConfirmWeb :: Maybe StreamBroker -&gt; AskReplyStore -&gt; SessionId -&gt; Text -&gt; IO HKA.ConfirmOutcome
+<span class="lineno">  282 </span><span class="decl"><span class="istickedoff">hostKeyConfirmWeb broker store sid prompt = do</span>
+<span class="lineno">  283 </span><span class="spaces">  </span><span class="istickedoff">r &lt;- timeout (120 * 1000000)</span>
+<span class="lineno">  284 </span><span class="spaces">         </span><span class="istickedoff">(askHumanWithOptions store sid prompt opts (announceAsk broker store sid prompt opts AkAskHuman)</span>
+<span class="lineno">  285 </span><span class="spaces">            </span><span class="istickedoff">`finally` reportSessionAsks broker store sid)</span>
+<span class="lineno">  286 </span><span class="spaces">  </span><span class="istickedoff">pure $ case r of</span>
+<span class="lineno">  287 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">HKA.ConfirmTimedOut</span></span>
+<span class="lineno">  288 </span><span class="spaces">    </span><span class="istickedoff">Just (Left AoTimedOut) -&gt; <span class="nottickedoff">HKA.ConfirmTimedOut</span></span>
+<span class="lineno">  289 </span><span class="spaces">    </span><span class="istickedoff">Just (Left _) -&gt; HKA.Rejected</span>
+<span class="lineno">  290 </span><span class="spaces">    </span><span class="istickedoff">Just (Right t) -&gt; if <span class="tickonlytrue">parseTrustReply t</span> then HKA.Confirmed else <span class="nottickedoff">HKA.Rejected</span></span>
+<span class="lineno">  291 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  292 </span><span class="spaces">    </span><span class="istickedoff">opts = [ <span class="nottickedoff">QuestionOption &quot;Trust this key&quot; &quot;Trust this key&quot;</span></span>
+<span class="lineno">  293 </span><span class="spaces">           </span><span class="istickedoff">, <span class="nottickedoff">QuestionOption &quot;Reject&quot; &quot;Reject&quot;</span> ]</span></span>
+<span class="lineno">  294 </span>
+<span class="lineno">  295 </span>announceAsk :: Maybe StreamBroker -&gt; AskReplyStore -&gt; SessionId -&gt; Text -&gt; [QuestionOption] -&gt; AskKind -&gt; AskId -&gt; IO ()
+<span class="lineno">  296 </span><span class="decl"><span class="istickedoff">announceAsk mBroker store sid q opts kind qid = for_ mBroker $ \broker -&gt; do</span>
+<span class="lineno">  297 </span><span class="spaces">  </span><span class="istickedoff">broadcast broker (BeAsk sid (object</span>
+<span class="lineno">  298 </span><span class="spaces">    </span><span class="istickedoff">[ &quot;id&quot; .= askIdText qid</span>
+<span class="lineno">  299 </span><span class="spaces">    </span><span class="istickedoff">, &quot;question&quot; .= q</span>
+<span class="lineno">  300 </span><span class="spaces">    </span><span class="istickedoff">, &quot;options&quot; .= opts</span>
+<span class="lineno">  301 </span><span class="spaces">    </span><span class="istickedoff">, &quot;kind&quot; .= kind</span>
+<span class="lineno">  302 </span><span class="spaces">    </span><span class="istickedoff">]))</span>
+<span class="lineno">  303 </span><span class="spaces">  </span><span class="istickedoff">reportSessionAsks mBroker store sid</span></span>
+<span class="lineno">  304 </span>
+<span class="lineno">  305 </span>reportSessionAsks :: Maybe StreamBroker -&gt; AskReplyStore -&gt; SessionId -&gt; IO ()
+<span class="lineno">  306 </span><span class="decl"><span class="istickedoff">reportSessionAsks mBroker store sid = do</span>
+<span class="lineno">  307 </span><span class="spaces">  </span><span class="istickedoff">open &lt;- pendingForSession store sid</span>
+<span class="lineno">  308 </span><span class="spaces">  </span><span class="istickedoff">broadcastNeedsYou mBroker sid</span>
+<span class="lineno">  309 </span><span class="spaces">    </span><span class="istickedoff">(length [ <span class="nottickedoff">()</span> | p &lt;- open, <span class="tickonlytrue">pqiKind p == AkAskHuman</span> ])</span>
+<span class="lineno">  310 </span><span class="spaces">    </span><span class="istickedoff">(length [ <span class="nottickedoff">()</span> | p &lt;- open, <span class="tickonlyfalse">pqiKind p == AkGate</span> ])</span></span>
+<span class="lineno">  311 </span>
+<span class="lineno">  312 </span>parseTrustReply :: Text -&gt; Bool
+<span class="lineno">  313 </span><span class="decl"><span class="istickedoff">parseTrustReply t =</span>
+<span class="lineno">  314 </span><span class="spaces">  </span><span class="istickedoff">T.toLower (T.strip t) `elem`</span>
+<span class="lineno">  315 </span><span class="spaces">    </span><span class="istickedoff">[&quot;y&quot;, &quot;yes&quot;, &quot;trust&quot;, &quot;trust this key&quot;]</span></span>
+<span class="lineno">  316 </span>
+<span class="lineno">  317 </span>newtype SessionWakeMutex = SessionWakeMutex (TVar (Map SessionId (MVar ())))
+<span class="lineno">  318 </span>
+<span class="lineno">  319 </span>newSessionWakeMutex :: IO SessionWakeMutex
+<span class="lineno">  320 </span><span class="decl"><span class="istickedoff">newSessionWakeMutex = SessionWakeMutex &lt;$&gt; newTVarIO Map.empty</span></span>
+<span class="lineno">  321 </span>
+<span class="lineno">  322 </span>tryAcquireWake :: SessionWakeMutex -&gt; SessionId -&gt; IO Bool
+<span class="lineno">  323 </span><span class="decl"><span class="istickedoff">tryAcquireWake (SessionWakeMutex tv) sid = do</span>
+<span class="lineno">  324 </span><span class="spaces">  </span><span class="istickedoff">mv &lt;- do</span>
+<span class="lineno">  325 </span><span class="spaces">    </span><span class="istickedoff">m &lt;- readTVarIO tv</span>
+<span class="lineno">  326 </span><span class="spaces">    </span><span class="istickedoff">case Map.lookup sid m of</span>
+<span class="lineno">  327 </span><span class="spaces">      </span><span class="istickedoff">Just l  -&gt; pure l</span>
+<span class="lineno">  328 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">  329 </span><span class="spaces">        </span><span class="istickedoff">l &lt;- newMVar <span class="nottickedoff">()</span></span>
+<span class="lineno">  330 </span><span class="spaces">        </span><span class="istickedoff">atomically $ do</span>
+<span class="lineno">  331 </span><span class="spaces">          </span><span class="istickedoff">m' &lt;- readTVar tv</span>
+<span class="lineno">  332 </span><span class="spaces">          </span><span class="istickedoff">case Map.lookup sid m' of</span>
+<span class="lineno">  333 </span><span class="spaces">            </span><span class="istickedoff">Just existing -&gt; <span class="nottickedoff">pure existing</span></span>
+<span class="lineno">  334 </span><span class="spaces">            </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">  335 </span><span class="spaces">              </span><span class="istickedoff">writeTVar tv (Map.insert sid l m')</span>
+<span class="lineno">  336 </span><span class="spaces">              </span><span class="istickedoff">pure l</span>
+<span class="lineno">  337 </span><span class="spaces">  </span><span class="istickedoff">isJust &lt;$&gt; tryTakeMVar mv</span></span>
+<span class="lineno">  338 </span>
+<span class="lineno">  339 </span>releaseWake :: SessionWakeMutex -&gt; SessionId -&gt; IO ()
+<span class="lineno">  340 </span><span class="decl"><span class="istickedoff">releaseWake (SessionWakeMutex tv) sid = do</span>
+<span class="lineno">  341 </span><span class="spaces">  </span><span class="istickedoff">m &lt;- readTVarIO tv</span>
+<span class="lineno">  342 </span><span class="spaces">  </span><span class="istickedoff">case Map.lookup sid m of</span>
+<span class="lineno">  343 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">pure ()</span></span>
+<span class="lineno">  344 </span><span class="spaces">    </span><span class="istickedoff">Just mv -&gt; putMVar mv <span class="nottickedoff">()</span></span></span>
+<span class="lineno">  345 </span>
+<span class="lineno">  346 </span>maxWakeTurns :: Int
+<span class="lineno">  347 </span><span class="decl"><span class="istickedoff">maxWakeTurns = 10</span></span>
+<span class="lineno">  348 </span>
+<span class="lineno">  349 </span>wakeOnPendingCompletions :: SendDeps -&gt; SessionId -&gt; IO ()
+<span class="lineno">  350 </span><span class="decl"><span class="istickedoff">wakeOnPendingCompletions deps sid = do</span>
+<span class="lineno">  351 </span><span class="spaces">  </span><span class="istickedoff">pending &lt;- pendingCompletionCount (sdPaths deps) sid</span>
+<span class="lineno">  352 </span><span class="spaces">  </span><span class="istickedoff">when (pending &gt; 0) $ do</span>
+<span class="lineno">  353 </span><span class="spaces">    </span><span class="istickedoff">globalLogIO <span class="nottickedoff">DebugS</span> <span class="nottickedoff">(ls (&quot;[idle-diag] turn ended with &quot; &lt;&gt; T.pack (show pending)</span></span>
+<span class="lineno">  354 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; pending sub-agent completion(s): waking sid=&quot; &lt;&gt; sessionIdText sid))</span></span>
+<span class="lineno">  355 </span><span class="spaces">    </span><span class="istickedoff">wakeIdleSession deps sid</span></span>
+<span class="lineno">  356 </span>
+<span class="lineno">  357 </span>wakeIdleSession :: SendDeps -&gt; SessionId -&gt; IO ()
+<span class="lineno">  358 </span><span class="decl"><span class="istickedoff">wakeIdleSession deps sid = loop (0 :: Int)</span>
+<span class="lineno">  359 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  360 </span><span class="spaces">    </span><span class="istickedoff">loop :: Int -&gt; IO ()</span>
+<span class="lineno">  361 </span><span class="spaces">    </span><span class="istickedoff">loop wakeTurns = do</span>
+<span class="lineno">  362 </span><span class="spaces">      </span><span class="istickedoff">inFlight &lt;- sessionTurnInFlight (sdLocks deps) sid</span>
+<span class="lineno">  363 </span><span class="spaces">      </span><span class="istickedoff">globalLogIO <span class="nottickedoff">DebugS</span> <span class="nottickedoff">(ls (&quot;[idle-diag] wakeIdleSession: sid=&quot; &lt;&gt; sessionIdText sid</span></span>
+<span class="lineno">  364 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; inFlight=&quot; &lt;&gt; (if inFlight then &quot;true&quot; else &quot;false&quot;)))</span></span>
+<span class="lineno">  365 </span><span class="spaces">      </span><span class="istickedoff">if inFlight</span>
+<span class="lineno">  366 </span><span class="spaces">        </span><span class="istickedoff">then logSkipped &quot;turn in flight&quot;</span>
+<span class="lineno">  367 </span><span class="spaces">        </span><span class="istickedoff">else do</span>
+<span class="lineno">  368 </span><span class="spaces">          </span><span class="istickedoff">acquired &lt;- tryAcquireWake (sdWakeMutex deps) sid</span>
+<span class="lineno">  369 </span><span class="spaces">          </span><span class="istickedoff">globalLogIO <span class="nottickedoff">DebugS</span> <span class="nottickedoff">(ls (&quot;[idle-diag] wakeIdleSession: sid=&quot; &lt;&gt; sessionIdText sid</span></span>
+<span class="lineno">  370 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; wakeMutexAcquired=&quot; &lt;&gt; (if acquired then &quot;true&quot; else &quot;false&quot;)))</span></span>
+<span class="lineno">  371 </span><span class="spaces">          </span><span class="istickedoff">if not acquired</span>
+<span class="lineno">  372 </span><span class="spaces">            </span><span class="istickedoff">then logSkipped &quot;wake mutex held&quot;</span>
+<span class="lineno">  373 </span><span class="spaces">            </span><span class="istickedoff">else</span>
+<span class="lineno">  374 </span><span class="spaces">              </span><span class="istickedoff">if wakeTurns &gt;= maxWakeTurns</span>
+<span class="lineno">  375 </span><span class="spaces">                </span><span class="istickedoff">then do</span>
+<span class="lineno">  376 </span><span class="spaces">                  </span><span class="istickedoff">releaseWake (sdWakeMutex deps) sid</span>
+<span class="lineno">  377 </span><span class="spaces">                  </span><span class="istickedoff">pending &lt;- pendingCompletionCount (sdPaths deps) sid</span>
+<span class="lineno">  378 </span><span class="spaces">                  </span><span class="istickedoff">globalLogIO <span class="nottickedoff">WarningS</span></span>
+<span class="lineno">  379 </span><span class="spaces">                    </span><span class="istickedoff"><span class="nottickedoff">(ls (&quot;[completion-diag] wake-up chain stopped after &quot; &lt;&gt; T.pack (show maxWakeTurns)</span></span>
+<span class="lineno">  380 </span><span class="spaces">                      </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; consecutive wake-up turns with &quot; &lt;&gt; T.pack (show pending)</span></span>
+<span class="lineno">  381 </span><span class="spaces">                      </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; sub-agent completion(s) still pending for sid=&quot; &lt;&gt; sessionIdText sid</span></span>
+<span class="lineno">  382 </span><span class="spaces">                      </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; — no wake-up is scheduled for them&quot;))</span></span>
+<span class="lineno">  383 </span><span class="spaces">                  </span><span class="istickedoff">appendSessionLog (Just (sessionLogPath (sdPaths deps) sid)) &quot;WARN&quot;</span>
+<span class="lineno">  384 </span><span class="spaces">                    </span><span class="istickedoff">(&quot;[completion-diag] wake-up chain stopped after &quot; &lt;&gt; T.pack (show maxWakeTurns)</span>
+<span class="lineno">  385 </span><span class="spaces">                      </span><span class="istickedoff">&lt;&gt; &quot; consecutive wake-up turns with &quot; &lt;&gt; T.pack (show pending)</span>
+<span class="lineno">  386 </span><span class="spaces">                      </span><span class="istickedoff">&lt;&gt; &quot; sub-agent completion(s) still pending; no wake-up is scheduled for them&quot;)</span>
+<span class="lineno">  387 </span><span class="spaces">                </span><span class="istickedoff">else do</span>
+<span class="lineno">  388 </span><span class="spaces">                  </span><span class="istickedoff">mMeta &lt;- loadSessionMeta (sdPaths deps) sid</span>
+<span class="lineno">  389 </span><span class="spaces">                  </span><span class="istickedoff">case mMeta of</span>
+<span class="lineno">  390 </span><span class="spaces">                    </span><span class="istickedoff">Nothing -&gt; releaseWake (sdWakeMutex deps) sid</span>
+<span class="lineno">  391 </span><span class="spaces">                    </span><span class="istickedoff">Just meta -&gt; do</span>
+<span class="lineno">  392 </span><span class="spaces">                      </span><span class="istickedoff">globalLogIO <span class="nottickedoff">DebugS</span> <span class="nottickedoff">(ls (&quot;[idle-diag] wakeIdleSession: triggering synthetic turn for sid=&quot; &lt;&gt; sessionIdText sid))</span></span>
+<span class="lineno">  393 </span><span class="spaces">                      </span><span class="istickedoff">caps &lt;- webAskCaps (sdBroker deps) <span class="nottickedoff">(sdAskReply deps)</span> sid</span>
+<span class="lineno">  394 </span><span class="spaces">                      </span><span class="istickedoff">td &lt;- mkWebTurnDepsFor deps <span class="nottickedoff">sid</span></span>
+<span class="lineno">  395 </span><span class="spaces">                      </span><span class="istickedoff">let adapter = mkWebTurnAdapter deps <span class="nottickedoff">td</span> caps</span>
+<span class="lineno">  396 </span><span class="spaces">                      </span><span class="istickedoff">-- The synthetic message is a minimal prompt; the real</span>
+<span class="lineno">  397 </span><span class="spaces">                      </span><span class="istickedoff">-- content the LLM sees comes from the sidecar completions</span>
+<span class="lineno">  398 </span><span class="spaces">                      </span><span class="istickedoff">-- injected by runTurnBody.</span>
+<span class="lineno">  399 </span><span class="spaces">                      </span><span class="istickedoff">--</span>
+<span class="lineno">  400 </span><span class="spaces">                      </span><span class="istickedoff">-- [D3] The mutex is released even when the synthetic</span>
+<span class="lineno">  401 </span><span class="spaces">                      </span><span class="istickedoff">-- turn throws: an exception in the turn must not leak</span>
+<span class="lineno">  402 </span><span class="spaces">                      </span><span class="istickedoff">-- the per-session wake mutex for the lifetime of the</span>
+<span class="lineno">  403 </span><span class="spaces">                      </span><span class="istickedoff">-- process (every later completion would then skip</span>
+<span class="lineno">  404 </span><span class="spaces">                      </span><span class="istickedoff">-- with &quot;wake mutex held&quot; and the session could never</span>
+<span class="lineno">  405 </span><span class="spaces">                      </span><span class="istickedoff">-- be woken again). The release also happens BEFORE</span>
+<span class="lineno">  406 </span><span class="spaces">                      </span><span class="istickedoff">-- the re-check, so a follow-up frame (this loop's</span>
+<span class="lineno">  407 </span><span class="spaces">                      </span><span class="istickedoff">-- next iteration, or a concurrent wake) can acquire</span>
+<span class="lineno">  408 </span><span class="spaces">                      </span><span class="istickedoff">-- it.</span>
+<span class="lineno">  409 </span><span class="spaces">                      </span><span class="istickedoff">-- [WU-5 DoD 3] The lists broadcast also happens inside</span>
+<span class="lineno">  410 </span><span class="spaces">                      </span><span class="istickedoff">-- the finally: the wake turn is where a session names</span>
+<span class="lineno">  411 </span><span class="spaces">                      </span><span class="istickedoff">-- itself, so subscribers must be told even when the</span>
+<span class="lineno">  412 </span><span class="spaces">                      </span><span class="istickedoff">-- synthetic turn throws.</span>
+<span class="lineno">  413 </span><span class="spaces">                      </span><span class="istickedoff">_ &lt;- runSessionTurn td adapter meta Nothing idleWakeText</span>
+<span class="lineno">  414 </span><span class="spaces">                             </span><span class="istickedoff">`finally` (releaseWake (sdWakeMutex deps) sid</span>
+<span class="lineno">  415 </span><span class="spaces">                                        </span><span class="istickedoff">&gt;&gt; triggerBroadcast deps)</span>
+<span class="lineno">  416 </span><span class="spaces">                      </span><span class="istickedoff">globalLogIO <span class="nottickedoff">DebugS</span> <span class="nottickedoff">(ls (&quot;[idle-diag] wakeIdleSession: synthetic turn completed for sid=&quot; &lt;&gt; sessionIdText sid))</span></span>
+<span class="lineno">  417 </span><span class="spaces">                      </span><span class="istickedoff">pending &lt;- pendingCompletionCount (sdPaths deps) sid</span>
+<span class="lineno">  418 </span><span class="spaces">                      </span><span class="istickedoff">when (pending &gt; 0) $ do</span>
+<span class="lineno">  419 </span><span class="spaces">                        </span><span class="istickedoff">globalLogIO <span class="nottickedoff">DebugS</span> <span class="nottickedoff">(ls (&quot;[idle-diag] wakeIdleSession: &quot; &lt;&gt; T.pack (show pending)</span></span>
+<span class="lineno">  420 </span><span class="spaces">                          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; sub-agent completion(s) arrived during the wake-up turn: follow-up wake for sid=&quot;</span></span>
+<span class="lineno">  421 </span><span class="spaces">                          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; sessionIdText sid))</span></span>
+<span class="lineno">  422 </span><span class="spaces">                        </span><span class="istickedoff">loop (wakeTurns + 1)</span>
+<span class="lineno">  423 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  424 </span><span class="spaces">    </span><span class="istickedoff">logSkipped :: Text -&gt; IO ()</span>
+<span class="lineno">  425 </span><span class="spaces">    </span><span class="istickedoff">logSkipped reason = do</span>
+<span class="lineno">  426 </span><span class="spaces">      </span><span class="istickedoff">pendingCount &lt;- pendingCompletionCount (sdPaths deps) sid</span>
+<span class="lineno">  427 </span><span class="spaces">      </span><span class="istickedoff">globalLogIO <span class="nottickedoff">WarningS</span></span>
+<span class="lineno">  428 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">(ls (&quot;[idle-diag] wakeIdleSession: skipping (&quot; &lt;&gt; reason &lt;&gt; &quot;) sid=&quot; &lt;&gt; sessionIdText sid</span></span>
+<span class="lineno">  429 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; pendingCompletions=&quot; &lt;&gt; T.pack (show pendingCount)))</span></span>
+<span class="lineno">  430 </span><span class="spaces">      </span><span class="istickedoff">appendSessionLog (Just (sessionLogPath (sdPaths deps) sid)) &quot;WARN&quot;</span>
+<span class="lineno">  431 </span><span class="spaces">        </span><span class="istickedoff">(&quot;[idle-diag] wakeIdleSession: skipping (&quot; &lt;&gt; reason &lt;&gt; &quot;); pendingCompletions=&quot;</span>
+<span class="lineno">  432 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; T.pack (show pendingCount)</span>
+<span class="lineno">  433 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot; — they stay in the sidecar until a wake-up delivers them&quot;)</span></span>
+<span class="lineno">  434 </span>mkWebTurnAdapter :: SendDeps -&gt; TurnDeps -&gt; ChannelCaps -&gt; TurnAdapter
+<span class="lineno">  435 </span><span class="decl"><span class="istickedoff">mkWebTurnAdapter deps td caps = TurnAdapter</span>
+<span class="lineno">  436 </span><span class="spaces">  </span><span class="istickedoff">{ taCaps          = caps</span>
+<span class="lineno">  437 </span><span class="spaces">  </span><span class="istickedoff">, taPreTurn       = \sid _meta t -&gt; replyFanoutMessage (sdReplies deps) sid &quot;web&quot; t</span>
+<span class="lineno">  438 </span><span class="spaces">  </span><span class="istickedoff">, taChannelLabel  = const &quot;web&quot;</span>
+<span class="lineno">  439 </span><span class="spaces">  </span><span class="istickedoff">, taOnStop        = Just . replyFanout (sdReplies deps)</span>
+<span class="lineno">  440 </span><span class="spaces">  </span><span class="istickedoff">, taOnToolCall    = Just $ \sid opName input -&gt;</span>
+<span class="lineno">  441 </span><span class="spaces">      </span><span class="istickedoff">broadcastToolCall (sdBroker deps) sid opName</span>
+<span class="lineno">  442 </span><span class="spaces">        </span><span class="istickedoff">(TE.decodeUtf8 (BL.toStrict (A.encode input)))</span>
+<span class="lineno">  443 </span><span class="spaces">        </span><span class="istickedoff">secretOpcodes</span>
+<span class="lineno">  444 </span><span class="spaces">  </span><span class="istickedoff">, taOnTextDelta   = Nothing</span>
+<span class="lineno">  445 </span><span class="spaces">  </span><span class="istickedoff">, taOnUserMessage = const (Just (pure <span class="nottickedoff">()</span>))</span>
+<span class="lineno">  446 </span><span class="spaces">  </span><span class="istickedoff">, taPostTurn      = \_ _ -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  447 </span><span class="spaces">  </span><span class="istickedoff">, taStartWiring   = \sessionBackends sid appEnv eCfg operatorCeiling _meta -&gt;</span>
+<span class="lineno">  448 </span><span class="spaces">      </span><span class="istickedoff">TurnEngine.buildStartWiring td sessionBackends sid <span class="nottickedoff">appEnv</span> eCfg <span class="nottickedoff">operatorCeiling</span> &quot;web&quot;</span>
+<span class="lineno">  449 </span><span class="spaces">  </span><span class="istickedoff">, taAcceptedStops = Nothing</span>
+<span class="lineno">  450 </span><span class="spaces">  </span><span class="istickedoff">, taOnTurnStart   = pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  451 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  452 </span>
+<span class="lineno">  453 </span>data SendOutcome
+<span class="lineno">  454 </span>  = SendSlash Text (Maybe SessionId)
+<span class="lineno">  455 </span>  | SendAssistant
+<span class="lineno">  456 </span>  | SendAnswer Text
+<span class="lineno">  457 </span>  | SendError Int Text
+<span class="lineno">  458 </span>  | SendAttachmentError AttachmentError
+<span class="lineno">  459 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  460 </span>
+<span class="lineno">  461 </span>sendOutcomeJson :: SendOutcome -&gt; (Int, Value)
+<span class="lineno">  462 </span><span class="decl"><span class="istickedoff">sendOutcomeJson = \case</span>
+<span class="lineno">  463 </span><span class="spaces">  </span><span class="istickedoff">SendSlash t mSid -&gt;</span>
+<span class="lineno">  464 </span><span class="spaces">    </span><span class="istickedoff">(200, object</span>
+<span class="lineno">  465 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;kind&quot; .= (&quot;slash&quot; :: Text)</span>
+<span class="lineno">  466 </span><span class="spaces">      </span><span class="istickedoff">, &quot;response&quot; .= t</span>
+<span class="lineno">  467 </span><span class="spaces">      </span><span class="istickedoff">, &quot;session_id&quot; .= (sessionIdText &lt;$&gt; mSid)</span>
+<span class="lineno">  468 </span><span class="spaces">      </span><span class="istickedoff">])</span>
+<span class="lineno">  469 </span><span class="spaces">  </span><span class="istickedoff">SendAssistant  -&gt; (200, object [ &quot;kind&quot; .= (&quot;assistant&quot; :: Text), &quot;response&quot; .= (&quot;&quot; :: Text) ])</span>
+<span class="lineno">  470 </span><span class="spaces">  </span><span class="istickedoff">SendAnswer a   -&gt;</span>
+<span class="lineno">  471 </span><span class="spaces">    </span><span class="istickedoff">(200, object [ &quot;kind&quot; .= (&quot;answer&quot; :: Text), &quot;response&quot; .= (&quot;✓ &quot; &lt;&gt; a) ])</span>
+<span class="lineno">  472 </span><span class="spaces">  </span><span class="istickedoff">SendError c m  -&gt; (c, apiErrorJson (codeForStatus (mkStatus c <span class="nottickedoff">&quot;&quot;</span>)) m)</span>
+<span class="lineno">  473 </span><span class="spaces">  </span><span class="istickedoff">SendAttachmentError e -&gt;</span>
+<span class="lineno">  474 </span><span class="spaces">    </span><span class="istickedoff">(statusCode (attachmentErrorStatus e), attachmentErrorJson e)</span></span>
+<span class="lineno">  475 </span>
+<span class="lineno">  476 </span>sendOutcomeJsonForTurn :: Text -&gt; SendOutcome -&gt; (Int, Value)
+<span class="lineno">  477 </span><span class="decl"><span class="istickedoff">sendOutcomeJsonForTurn tid outcome = case (outcome, sendOutcomeJson outcome) of</span>
+<span class="lineno">  478 </span><span class="spaces">  </span><span class="istickedoff">(SendAssistant, (c, A.Object o)) -&gt; (c, A.Object (KeyMap.insert (Key.fromText &quot;turnId&quot;) (A.String tid) o))</span>
+<span class="lineno">  479 </span><span class="spaces">  </span><span class="istickedoff">(_, r) -&gt; r</span></span>
+<span class="lineno">  480 </span>
+<span class="lineno">  481 </span>newTurnId :: IO Text
+<span class="lineno">  482 </span><span class="decl"><span class="istickedoff">newTurnId = (&quot;t_&quot; &lt;&gt;) . harnessIdToText &lt;$&gt; newHarnessId</span></span>
+<span class="lineno">  483 </span>
+<span class="lineno">  484 </span>mkSendMessageSource :: Maybe Text -&gt; Maybe Text -&gt; Maybe Text -&gt; Maybe MessageSource
+<span class="lineno">  485 </span><span class="decl"><span class="istickedoff">mkSendMessageSource mChannel mUserId mConversationId = do</span>
+<span class="lineno">  486 </span><span class="spaces">  </span><span class="istickedoff">chText &lt;- mChannel</span>
+<span class="lineno">  487 </span><span class="spaces">  </span><span class="istickedoff">cidText &lt;- mConversationId</span>
+<span class="lineno">  488 </span><span class="spaces">  </span><span class="istickedoff">kind &lt;- channelKindFromText chText</span>
+<span class="lineno">  489 </span><span class="spaces">  </span><span class="istickedoff">cid &lt;- either (const Nothing) Just (mkConversationId cidText)</span>
+<span class="lineno">  490 </span><span class="spaces">  </span><span class="istickedoff">uid &lt;- case mUserId of</span>
+<span class="lineno">  491 </span><span class="spaces">    </span><span class="istickedoff">Nothing     -&gt; Just Nothing</span>
+<span class="lineno">  492 </span><span class="spaces">    </span><span class="istickedoff">Just uidTxt -&gt; Just &lt;$&gt; either (const Nothing) Just (mkUserId uidTxt)</span>
+<span class="lineno">  493 </span><span class="spaces">  </span><span class="istickedoff">either <span class="nottickedoff">(const Nothing)</span> Just (mkMessageSource cid kind uid mempty)</span></span>
+<span class="lineno">  494 </span>
+<span class="lineno">  495 </span>mkWebMessageSource :: SessionId -&gt; Maybe Text -&gt; Maybe Text -&gt; Maybe MessageSource
+<span class="lineno">  496 </span><span class="decl"><span class="istickedoff">mkWebMessageSource sid mPasskey mIp = do</span>
+<span class="lineno">  497 </span><span class="spaces">  </span><span class="istickedoff">cid &lt;- either <span class="nottickedoff">(const Nothing)</span> Just (mkConversationId (&quot;web:&quot; &lt;&gt; sessionIdText sid))</span>
+<span class="lineno">  498 </span><span class="spaces">  </span><span class="istickedoff">kind &lt;- channelKindFromText &quot;web&quot;</span>
+<span class="lineno">  499 </span><span class="spaces">  </span><span class="istickedoff">uid &lt;- case mPasskey of</span>
+<span class="lineno">  500 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; Just Nothing</span>
+<span class="lineno">  501 </span><span class="spaces">    </span><span class="istickedoff">Just p  -&gt; <span class="nottickedoff">Just &lt;$&gt; either (const Nothing) Just (mkUserId p)</span></span>
+<span class="lineno">  502 </span><span class="spaces">  </span><span class="istickedoff">let open = case mIp of</span>
+<span class="lineno">  503 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">Map.empty</span></span>
+<span class="lineno">  504 </span><span class="spaces">        </span><span class="istickedoff">Just ip -&gt; Map.singleton &quot;clientIp&quot; ip</span>
+<span class="lineno">  505 </span><span class="spaces">  </span><span class="istickedoff">either <span class="nottickedoff">(const Nothing)</span> Just (mkMessageSource cid kind uid open)</span></span>
+<span class="lineno">  506 </span>
+<span class="lineno">  507 </span>-- | Mint the 'MessageSource' for a message one session sent another with
+<span class="lineno">  508 </span>-- @SESSION_SEND@.
+<span class="lineno">  509 </span>--
+<span class="lineno">  510 </span>-- The sending agent's session id is the one thing that makes such a message
+<span class="lineno">  511 </span>-- attributable: without it the message arrives in the receiving transcript
+<span class="lineno">  512 </span>-- indistinguishable from something the operator typed, and the model in the
+<span class="lineno">  513 </span>-- receiving session is told a person said it. So the channel is 'Agent'
+<span class="lineno">  514 </span>-- (never the receiving surface's own kind), the sender is the @userId@, and
+<span class="lineno">  515 </span>-- the conversation id is @agent:\&lt;sender session id\&gt;@ — server-derived from
+<span class="lineno">  516 </span>-- the id the opcode already holds, never from message text, so it keeps the
+<span class="lineno">  517 </span>-- invariant in 'Seal.Gateway.Types.MessageSource'.
+<span class="lineno">  518 </span>--
+<span class="lineno">  519 </span>-- 'Nothing' when the id cannot form a conversation id (only possible for a
+<span class="lineno">  520 </span>-- session id longer than 'maxConversationIdLen', since the two charsets
+<span class="lineno">  521 </span>-- overlap and 'SessionId' already excludes a leading dot). The caller sends
+<span class="lineno">  522 </span>-- the message unattributed rather than refusing it: provenance is
+<span class="lineno">  523 </span>-- attribution, not authorization, and losing it must not lose the message.
+<span class="lineno">  524 </span>mkAgentMessageSource :: SessionId -&gt; Maybe MessageSource
+<span class="lineno">  525 </span><span class="decl"><span class="istickedoff">mkAgentMessageSource fromSid = do</span>
+<span class="lineno">  526 </span><span class="spaces">  </span><span class="istickedoff">cid &lt;- either (const Nothing) Just (mkConversationId (&quot;agent:&quot; &lt;&gt; sessionIdText fromSid))</span>
+<span class="lineno">  527 </span><span class="spaces">  </span><span class="istickedoff">uid &lt;- either <span class="nottickedoff">(const Nothing)</span> Just (mkUserId (sessionIdText fromSid))</span>
+<span class="lineno">  528 </span><span class="spaces">  </span><span class="istickedoff">either <span class="nottickedoff">(const Nothing)</span> Just (mkMessageSource cid Agent (Just uid) mempty)</span></span>
+<span class="lineno">  529 </span>
+<span class="lineno">  530 </span>parseSendBody :: BL.ByteString -&gt; (Text, Maybe MessageSource)
+<span class="lineno">  531 </span><span class="decl"><span class="istickedoff">parseSendBody body =</span>
+<span class="lineno">  532 </span><span class="spaces">  </span><span class="istickedoff">case A.decode body :: Maybe Value of</span>
+<span class="lineno">  533 </span><span class="spaces">    </span><span class="istickedoff">Just (A.Object o) -&gt;</span>
+<span class="lineno">  534 </span><span class="spaces">      </span><span class="istickedoff">( messageText (KeyMap.lookup (Key.fromText &quot;message&quot;) o)</span>
+<span class="lineno">  535 </span><span class="spaces">      </span><span class="istickedoff">, mkSendMessageSource</span>
+<span class="lineno">  536 </span><span class="spaces">          </span><span class="istickedoff">(asText (KeyMap.lookup (Key.fromText &quot;channel&quot;) o))</span>
+<span class="lineno">  537 </span><span class="spaces">          </span><span class="istickedoff">(asText (KeyMap.lookup (Key.fromText &quot;userId&quot;) o))</span>
+<span class="lineno">  538 </span><span class="spaces">          </span><span class="istickedoff">(asText (KeyMap.lookup (Key.fromText &quot;conversationId&quot;) o)) )</span>
+<span class="lineno">  539 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; (&quot;&quot;, Nothing)</span>
+<span class="lineno">  540 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  541 </span><span class="spaces">    </span><span class="istickedoff">asText (Just (A.String t)) = Just t</span>
+<span class="lineno">  542 </span><span class="spaces">    </span><span class="istickedoff">asText _                   = Nothing</span>
+<span class="lineno">  543 </span><span class="spaces">    </span><span class="istickedoff">messageText (Just (A.String t)) = t</span>
+<span class="lineno">  544 </span><span class="spaces">    </span><span class="istickedoff">messageText _                   = <span class="nottickedoff">&quot;&quot;</span></span></span>
+<span class="lineno">  545 </span>
+<span class="lineno">  546 </span>parseSendAttachments :: BL.ByteString -&gt; Either Text [Text]
+<span class="lineno">  547 </span><span class="decl"><span class="istickedoff">parseSendAttachments body = case A.decode body :: Maybe Value of</span>
+<span class="lineno">  548 </span><span class="spaces">  </span><span class="istickedoff">Just (A.Object o) -&gt; case KeyMap.lookup (Key.fromText &quot;attachments&quot;) o of</span>
+<span class="lineno">  549 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; Right []</span>
+<span class="lineno">  550 </span><span class="spaces">    </span><span class="istickedoff">Just A.Null -&gt; <span class="nottickedoff">Right []</span></span>
+<span class="lineno">  551 </span><span class="spaces">    </span><span class="istickedoff">Just (A.Array xs) -&gt; traverse asId (toList xs)</span>
+<span class="lineno">  552 </span><span class="spaces">    </span><span class="istickedoff">Just _ -&gt; <span class="nottickedoff">Left &quot;attachments must be a list of attachment ids&quot;</span></span>
+<span class="lineno">  553 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Right []</span></span>
+<span class="lineno">  554 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  555 </span><span class="spaces">    </span><span class="istickedoff">asId (A.String t) = Right t</span>
+<span class="lineno">  556 </span><span class="spaces">    </span><span class="istickedoff">asId _ = <span class="nottickedoff">Left &quot;attachments must be a list of attachment ids&quot;</span></span></span>
+<span class="lineno">  557 </span>
+<span class="lineno">  558 </span>parseSendMode :: BL.ByteString -&gt; SendMode
+<span class="lineno">  559 </span><span class="decl"><span class="istickedoff">parseSendMode body = case A.decode body :: Maybe Value of</span>
+<span class="lineno">  560 </span><span class="spaces">  </span><span class="istickedoff">Just (A.Object o) | KeyMap.lookup (Key.fromText &quot;mode&quot;) o == Just (A.String &quot;queue&quot;) -&gt; SendQueued</span>
+<span class="lineno">  561 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; SendAnswersQuestion</span></span>
+<span class="lineno">  562 </span>
+<span class="lineno">  563 </span>-- | Handle POST /api/sessions/:id/send. Loads the session meta by id, routes
+<span class="lineno">  564 </span>-- the text, runs the turn, and returns the 'SendOutcome'. A missing session
+<span class="lineno">  565 </span>-- -&gt; 404; an unknown provider / vault error -&gt; 400; an internal failure -&gt;
+<span class="lineno">  566 </span>-- 500 (logged to stderr).
+<span class="lineno">  567 </span>--
+<span class="lineno">  568 </span>-- A @Plain@ message is offered to the session's pending @ASK_HUMAN@ question
+<span class="lineno">  569 </span>-- first: if one is open, the text is delivered as the answer and the result
+<span class="lineno">  570 </span>-- is 'SendAnswer' (no turn is started, and @ask_resolved@ is broadcast). This
+<span class="lineno">  571 </span>-- is the only way a channel without answer buttons can reply, and it keeps
+<span class="lineno">  572 </span>-- the message from queueing behind the write lock the blocked turn holds.
+<span class="lineno">  573 </span>--
+<span class="lineno">  574 </span>-- After a successful 'Plain'/'SlashCommand'/'NewSession' turn (any outcome
+<span class="lineno">  575 </span>-- that is NOT 'SendError'), auto-tabs the session via
+<span class="lineno">  576 </span>-- 'ensureTabForSession' (W2 invariant 2). The 'TabCommand'/'Focus'/'Inject'
+<span class="lineno">  577 </span>-- routes return 'SendSlash' but no message was sent — they are explicitly
+<span class="lineno">  578 </span>-- excluded from auto-tabbing. The auto-tab is gated on
+<span class="lineno">  579 </span>-- 'Seal.Core.TurnEngine.shouldAutoTab' exactly as the turn engine's own is, so
+<span class="lineno">  580 </span>-- a @\/bg@ session (@channel=&quot;bg&quot;@) stays headless.
+<span class="lineno">  581 </span>handleSend :: SendDeps -&gt; SessionId -&gt; Maybe MessageSource -&gt; Text -&gt; IO SendOutcome
+<span class="lineno">  582 </span><span class="decl"><span class="istickedoff">handleSend deps sid mSrc rawText = do</span>
+<span class="lineno">  583 </span><span class="spaces">  </span><span class="istickedoff">tid &lt;- newTurnId</span>
+<span class="lineno">  584 </span><span class="spaces">  </span><span class="istickedoff">handleSendTurn deps tid SendAnswersQuestion sid mSrc rawText</span></span>
+<span class="lineno">  585 </span>
+<span class="lineno">  586 </span>handleSendTurn :: SendDeps -&gt; Text -&gt; SendMode -&gt; SessionId -&gt; Maybe MessageSource -&gt; Text -&gt; IO SendOutcome
+<span class="lineno">  587 </span><span class="decl"><span class="istickedoff">handleSendTurn deps tid mode sid mSrc rawText =</span>
+<span class="lineno">  588 </span><span class="spaces">  </span><span class="istickedoff">handleSendTurnWithAttachments deps tid mode sid mSrc rawText []</span></span>
+<span class="lineno">  589 </span>
+<span class="lineno">  590 </span>handleSendTurnWithAttachments
+<span class="lineno">  591 </span>  :: SendDeps -&gt; Text -&gt; SendMode -&gt; SessionId -&gt; Maybe MessageSource -&gt; Text -&gt; [Text]
+<span class="lineno">  592 </span>  -&gt; IO SendOutcome
+<span class="lineno">  593 </span><span class="decl"><span class="istickedoff">handleSendTurnWithAttachments deps tid mode sid mSrc rawText attachmentIds = do</span>
+<span class="lineno">  594 </span><span class="spaces">  </span><span class="istickedoff">mMeta &lt;- loadSessionMeta (sdPaths deps) sid</span>
+<span class="lineno">  595 </span><span class="spaces">  </span><span class="istickedoff">case mMeta of</span>
+<span class="lineno">  596 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure (SendError 404 &quot;session not found&quot;)</span>
+<span class="lineno">  597 </span><span class="spaces">    </span><span class="istickedoff">Just meta | not (null attachmentIds) -&gt; case route rawText of</span>
+<span class="lineno">  598 </span><span class="spaces">      </span><span class="istickedoff">Right (Plain t) -&gt; do</span>
+<span class="lineno">  599 </span><span class="spaces">        </span><span class="istickedoff">noteInboundMessage deps meta</span>
+<span class="lineno">  600 </span><span class="spaces">        </span><span class="istickedoff">limits &lt;- loadAttachmentLimits (configFilePath (sdPaths deps))</span>
+<span class="lineno">  601 </span><span class="spaces">        </span><span class="istickedoff">taken &lt;- takeAttachments (sdAttachments deps) (_attachmentLimits_maxFilesPerMessage limits) (smId meta) attachmentIds</span>
+<span class="lineno">  602 </span><span class="spaces">        </span><span class="istickedoff">case taken of</span>
+<span class="lineno">  603 </span><span class="spaces">          </span><span class="istickedoff">Left e -&gt; pure (SendAttachmentError e)</span>
+<span class="lineno">  604 </span><span class="spaces">          </span><span class="istickedoff">Right refs -&gt; startPlainTurnWith deps tid meta mSrc t refs</span>
+<span class="lineno">  605 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; pure (SendAttachmentError (AttBadRequest <span class="nottickedoff">&quot;attachments can only be sent with a plain message&quot;</span>))</span>
+<span class="lineno">  606 </span><span class="spaces">    </span><span class="istickedoff">Just meta -&gt; case route rawText of</span>
+<span class="lineno">  607 </span><span class="spaces">      </span><span class="istickedoff">Left (ParseError e) -&gt; <span class="nottickedoff">pure (SendSlash e Nothing)</span></span>
+<span class="lineno">  608 </span><span class="spaces">      </span><span class="istickedoff">Right (Plain t) -&gt; do</span>
+<span class="lineno">  609 </span><span class="spaces">        </span><span class="istickedoff">noteInboundMessage deps meta</span>
+<span class="lineno">  610 </span><span class="spaces">        </span><span class="istickedoff">mAnswered &lt;- case mode of</span>
+<span class="lineno">  611 </span><span class="spaces">          </span><span class="istickedoff">SendQueued -&gt; pure Nothing</span>
+<span class="lineno">  612 </span><span class="spaces">          </span><span class="istickedoff">SendAnswersQuestion</span>
+<span class="lineno">  613 </span><span class="spaces">            </span><span class="istickedoff">| mayAnswer mSrc -&gt; deliverNextAnswerResolvedId (sdAskReply deps) (smId meta) t</span>
+<span class="lineno">  614 </span><span class="spaces">            </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; pure Nothing</span>
+<span class="lineno">  615 </span><span class="spaces">        </span><span class="istickedoff">case mAnswered of</span>
+<span class="lineno">  616 </span><span class="spaces">          </span><span class="istickedoff">Just (qid, answer, True) -&gt; do</span>
+<span class="lineno">  617 </span><span class="spaces">            </span><span class="istickedoff">broadcastAskResolved (sdBroker deps) (smId meta) <span class="nottickedoff">qid</span> <span class="nottickedoff">&quot;answered&quot;</span></span>
+<span class="lineno">  618 </span><span class="spaces">            </span><span class="istickedoff">pure (SendAnswer answer)</span>
+<span class="lineno">  619 </span><span class="spaces">          </span><span class="istickedoff">_ -&gt; startPlainTurn deps tid meta mSrc t</span>
+<span class="lineno">  620 </span><span class="spaces">      </span><span class="istickedoff">Right (SlashCommand cmdName) -&gt; do</span>
+<span class="lineno">  621 </span><span class="spaces">        </span><span class="istickedoff">r &lt;- runSlash deps meta <span class="nottickedoff">mSrc</span> rawText</span>
+<span class="lineno">  622 </span><span class="spaces">        </span><span class="istickedoff">case r of</span>
+<span class="lineno">  623 </span><span class="spaces">          </span><span class="istickedoff">SendError _ _ -&gt; <span class="nottickedoff">pure r</span></span>
+<span class="lineno">  624 </span><span class="spaces">          </span><span class="istickedoff">_            -&gt; do</span>
+<span class="lineno">  625 </span><span class="spaces">            </span><span class="istickedoff">unless (isTabCommand cmdName) $</span>
+<span class="lineno">  626 </span><span class="spaces">              </span><span class="istickedoff">when (shouldAutoTab meta) $</span>
+<span class="lineno">  627 </span><span class="spaces">                </span><span class="istickedoff">ensureTabUnlessClosed (sdPaths deps) (sdTabsHandle deps) <span class="nottickedoff">KindProvider</span> (smId meta)</span>
+<span class="lineno">  628 </span><span class="spaces">            </span><span class="istickedoff">triggerBroadcast deps</span>
+<span class="lineno">  629 </span><span class="spaces">            </span><span class="istickedoff">pure r</span>
+<span class="lineno">  630 </span><span class="spaces">      </span><span class="istickedoff">Right (NewSession _args) -&gt; <span class="nottickedoff">do</span></span>
+<span class="lineno">  631 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">r &lt;- runSlash deps meta mSrc rawText</span></span>
+<span class="lineno">  632 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">case r of</span></span>
+<span class="lineno">  633 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">SendError _ _ -&gt; pure r</span></span>
+<span class="lineno">  634 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">_            -&gt; do</span></span>
+<span class="lineno">  635 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">when (shouldAutoTab meta) $</span></span>
+<span class="lineno">  636 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">ensureTabUnlessClosed (sdPaths deps) (sdTabsHandle deps) KindProvider (smId meta)</span></span>
+<span class="lineno">  637 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">triggerBroadcast deps</span></span>
+<span class="lineno">  638 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">pure r</span></span>
+<span class="lineno">  639 </span><span class="spaces">      </span><span class="istickedoff">Right (TabCommand _)   -&gt; <span class="nottickedoff">pure (SendSlash &quot;(tab commands are not supported over the web send endpoint)&quot; Nothing)</span></span>
+<span class="lineno">  640 </span><span class="spaces">      </span><span class="istickedoff">Right CurrentTab        -&gt; do</span>
+<span class="lineno">  641 </span><span class="spaces">        </span><span class="istickedoff">tl &lt;- snapshotTabs (sdTabsHandle deps)</span>
+<span class="lineno">  642 </span><span class="spaces">        </span><span class="istickedoff">pure $ case lookupByRef tl (BoundSession (smId meta)) of</span>
+<span class="lineno">  643 </span><span class="spaces">          </span><span class="istickedoff">Just t  -&gt; SendSlash (renderWebTab t) <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  644 </span><span class="spaces">          </span><span class="istickedoff">Nothing -&gt; SendSlash &quot;no current tab&quot; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  645 </span><span class="spaces">      </span><span class="istickedoff">Right (Focus _)        -&gt; pure (SendSlash <span class="nottickedoff">&quot;(focus is a tab-level operation; use the sidebar)&quot;</span> <span class="nottickedoff">Nothing</span>)</span>
+<span class="lineno">  646 </span><span class="spaces">      </span><span class="istickedoff">Right (Inject _ _)    -&gt; pure (SendSlash <span class="nottickedoff">&quot;(inject is a tab-level operation; use the sidebar)&quot;</span> <span class="nottickedoff">Nothing</span>)</span></span>
+<span class="lineno">  647 </span>
+<span class="lineno">  648 </span>startPlainTurn :: SendDeps -&gt; Text -&gt; SessionMeta -&gt; Maybe MessageSource -&gt; Text -&gt; IO SendOutcome
+<span class="lineno">  649 </span><span class="decl"><span class="istickedoff">startPlainTurn deps tid meta mSrc t = startPlainTurnWith deps tid meta mSrc t []</span></span>
+<span class="lineno">  650 </span>
+<span class="lineno">  651 </span>startPlainTurnWith :: SendDeps -&gt; Text -&gt; SessionMeta -&gt; Maybe MessageSource -&gt; Text -&gt; [AttachmentRef] -&gt; IO SendOutcome
+<span class="lineno">  652 </span><span class="decl"><span class="istickedoff">startPlainTurnWith deps tid meta mSrc t attachments = do</span>
+<span class="lineno">  653 </span><span class="spaces">  </span><span class="istickedoff">let sid' = smId meta</span>
+<span class="lineno">  654 </span><span class="spaces">      </span><span class="istickedoff">endTurn = broadcastTurnEnded (sdBroker deps) sid' tid</span>
+<span class="lineno">  655 </span><span class="spaces">  </span><span class="istickedoff">abortFlag &lt;- lookupOrCreateAbortFlag (sdAbortReg deps) sid'</span>
+<span class="lineno">  656 </span><span class="spaces">  </span><span class="istickedoff">stops &lt;- stopCount abortFlag</span>
+<span class="lineno">  657 </span><span class="spaces">  </span><span class="istickedoff">broadcastTurnStarting (sdBroker deps) sid' tid</span>
+<span class="lineno">  658 </span><span class="spaces">  </span><span class="istickedoff">void (forkIOLogged <span class="nottickedoff">(sdLogger deps)</span> <span class="nottickedoff">&quot;plainTurn&quot;</span> (do</span>
+<span class="lineno">  659 </span><span class="spaces">    </span><span class="istickedoff">er &lt;- withExceptionLogging (sdLogger deps) (Just (sessionLogPath (sdPaths deps) sid')) &quot;plainTurn&quot;</span>
+<span class="lineno">  660 </span><span class="spaces">            </span><span class="istickedoff">(plainTurnAccepted deps tid meta mSrc (Just stops) t attachments)</span>
+<span class="lineno">  661 </span><span class="spaces">          </span><span class="istickedoff">`onException` <span class="nottickedoff">endTurn TurnFailed</span></span>
+<span class="lineno">  662 </span><span class="spaces">    </span><span class="istickedoff">stopsNow &lt;- stopCount abortFlag</span>
+<span class="lineno">  663 </span><span class="spaces">    </span><span class="istickedoff">endTurn $ case er of</span>
+<span class="lineno">  664 </span><span class="spaces">      </span><span class="istickedoff">Right (Right ()) | stopsNow &gt; stops -&gt; TurnStopped</span>
+<span class="lineno">  665 </span><span class="spaces">                       </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; TurnCompleted</span>
+<span class="lineno">  666 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; TurnFailed</span>
+<span class="lineno">  667 </span><span class="spaces">    </span><span class="istickedoff">case er of</span>
+<span class="lineno">  668 </span><span class="spaces">      </span><span class="istickedoff">Left e -&gt; sdTurnComplete deps <span class="nottickedoff">sid'</span> <span class="nottickedoff">(Left (T.pack (show e)))</span></span>
+<span class="lineno">  669 </span><span class="spaces">      </span><span class="istickedoff">Right (Left e) -&gt; sdTurnComplete deps <span class="nottickedoff">sid'</span> (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">  670 </span><span class="spaces">      </span><span class="istickedoff">Right (Right ()) -&gt; do</span>
+<span class="lineno">  671 </span><span class="spaces">        </span><span class="istickedoff">sdTurnComplete deps sid' (Right ())</span>
+<span class="lineno">  672 </span><span class="spaces">        </span><span class="istickedoff">when (shouldAutoTab meta) $</span>
+<span class="lineno">  673 </span><span class="spaces">          </span><span class="istickedoff">ensureTabUnlessClosed (sdPaths deps) (sdTabsHandle deps) <span class="nottickedoff">KindProvider</span> sid'</span>
+<span class="lineno">  674 </span><span class="spaces">        </span><span class="istickedoff">triggerBroadcast deps</span>
+<span class="lineno">  675 </span><span class="spaces">    </span><span class="istickedoff">))</span>
+<span class="lineno">  676 </span><span class="spaces">  </span><span class="istickedoff">pure SendAssistant</span></span>
+<span class="lineno">  677 </span>
+<span class="lineno">  678 </span>-- | Send a plain text message without slash routing. Used by @SESSION_SEND@.
+<span class="lineno">  679 </span>-- Handles answer-mode (offer the text as a pending-question answer first),
+<span class="lineno">  680 </span>-- then starts a plain turn. Does NOT handle slash commands or attachments.
+<span class="lineno">  681 </span>-- Returns a slim 'SendPlainOutcome' (not the full web-path 'SendOutcome').
+<span class="lineno">  682 </span>-- | May this inbound message answer a pending question?
+<span class="lineno">  683 </span>--
+<span class="lineno">  684 </span>-- A message another session sent (@SESSION_SEND@ stamps an 'Agent' source) or
+<span class="lineno">  685 </span>-- a background wake must never answer a person's question — the context-window
+<span class="lineno">  686 </span>-- choice among them (someone other than the person must not be able to decide
+<span class="lineno">  687 </span>-- to compact). A source-less send ('Nothing') is treated as a person: that is
+<span class="lineno">  688 </span>-- the pre-existing rule on every other gateway path.
+<span class="lineno">  689 </span>mayAnswer :: Maybe MessageSource -&gt; Bool
+<span class="lineno">  690 </span><span class="decl"><span class="istickedoff">mayAnswer Nothing = True</span>
+<span class="lineno">  691 </span><span class="spaces"></span><span class="istickedoff">mayAnswer (Just ms) = msChannelKind ms `notElem` [Agent, Background]</span></span>
+<span class="lineno">  692 </span>
+<span class="lineno">  693 </span>handleSendPlain :: SendDeps -&gt; Text -&gt; SendMode -&gt; SessionId -&gt; Maybe MessageSource -&gt; Text -&gt; IO SendPlainOutcome
+<span class="lineno">  694 </span><span class="decl"><span class="istickedoff">handleSendPlain deps tid mode sid mSrc t = do</span>
+<span class="lineno">  695 </span><span class="spaces">  </span><span class="istickedoff">mMeta &lt;- loadSessionMeta (sdPaths deps) sid</span>
+<span class="lineno">  696 </span><span class="spaces">  </span><span class="istickedoff">case mMeta of</span>
+<span class="lineno">  697 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">pure (SPOError &quot;session not found&quot;)</span></span>
+<span class="lineno">  698 </span><span class="spaces">    </span><span class="istickedoff">Just meta -&gt; do</span>
+<span class="lineno">  699 </span><span class="spaces">      </span><span class="istickedoff">noteInboundMessage deps meta</span>
+<span class="lineno">  700 </span><span class="spaces">      </span><span class="istickedoff">mAnswered &lt;- case mode of</span>
+<span class="lineno">  701 </span><span class="spaces">        </span><span class="istickedoff">SendQueued -&gt; pure Nothing</span>
+<span class="lineno">  702 </span><span class="spaces">        </span><span class="istickedoff">SendAnswersQuestion</span>
+<span class="lineno">  703 </span><span class="spaces">          </span><span class="istickedoff">| <span class="nottickedoff">mayAnswer mSrc</span> -&gt; <span class="nottickedoff">deliverNextAnswerResolvedId (sdAskReply deps) (smId meta) t</span></span>
+<span class="lineno">  704 </span><span class="spaces">          </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> -&gt; <span class="nottickedoff">pure Nothing</span></span>
+<span class="lineno">  705 </span><span class="spaces">      </span><span class="istickedoff">case mAnswered of</span>
+<span class="lineno">  706 </span><span class="spaces">        </span><span class="istickedoff">Just (qid, answer, True) -&gt; <span class="nottickedoff">do</span></span>
+<span class="lineno">  707 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">broadcastAskResolved (sdBroker deps) (smId meta) qid &quot;answered&quot;</span></span>
+<span class="lineno">  708 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">pure (SPOAnswered answer)</span></span>
+<span class="lineno">  709 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; do</span>
+<span class="lineno">  710 </span><span class="spaces">          </span><span class="istickedoff">inFlight &lt;- sessionTurnInFlight (sdLocks deps) (smId meta)</span>
+<span class="lineno">  711 </span><span class="spaces">          </span><span class="istickedoff">void (startPlainTurn deps tid meta mSrc t)</span>
+<span class="lineno">  712 </span><span class="spaces">          </span><span class="istickedoff">pure (if <span class="tickonlyfalse">inFlight</span> then <span class="nottickedoff">SPOQueued</span> else SPOStarted)</span></span>
+<span class="lineno">  713 </span>
+<span class="lineno">  714 </span>renderWebTab :: Tab -&gt; Text
+<span class="lineno">  715 </span><span class="decl"><span class="istickedoff">renderWebTab t =</span>
+<span class="lineno">  716 </span><span class="spaces">  </span><span class="istickedoff">tabIndexToText (tIndex t) &lt;&gt; &quot;  &quot; &lt;&gt; T.pack (show (tKind t))</span>
+<span class="lineno">  717 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; maybe &quot;&quot; <span class="nottickedoff">(&quot;  &quot; &lt;&gt;)</span> (tLabel t)</span></span>
+<span class="lineno">  718 </span>
+<span class="lineno">  719 </span>isTabCommand :: Text -&gt; Bool
+<span class="lineno">  720 </span><span class="decl"><span class="istickedoff">isTabCommand cmdName =</span>
+<span class="lineno">  721 </span><span class="spaces">  </span><span class="istickedoff">let headWord = T.takeWhile (/= ' ') (T.strip cmdName)</span>
+<span class="lineno">  722 </span><span class="spaces">  </span><span class="istickedoff">in T.toCaseFold headWord == &quot;tab&quot;</span></span>
+<span class="lineno">  723 </span>
+<span class="lineno">  724 </span>triggerBroadcast :: SendDeps -&gt; IO ()
+<span class="lineno">  725 </span><span class="decl"><span class="istickedoff">triggerBroadcast deps =</span>
+<span class="lineno">  726 </span><span class="spaces">  </span><span class="istickedoff">case sdBroker deps of</span>
+<span class="lineno">  727 </span><span class="spaces">    </span><span class="istickedoff">Nothing     -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  728 </span><span class="spaces">    </span><span class="istickedoff">Just broker -&gt; broadcastListsSnapshot broker (sdTabsHandle deps) (sdPaths deps)</span></span>
+<span class="lineno">  729 </span>
+<span class="lineno">  730 </span>-- | A person's message always wins: bring a marked session back to @active@,
+<span class="lineno">  731 </span>-- grant it a tab and tell the other clients, before the turn runs.
+<span class="lineno">  732 </span>--
+<span class="lineno">  733 </span>-- This lives at message /ingress/, not at turn start. Two reasons, both
+<span class="lineno">  734 </span>-- requirements: answering a pending question delivers a message without
+<span class="lineno">  735 </span>-- starting a turn, and a synthetic turn ('wakeIdleSession', a sub-agent
+<span class="lineno">  736 </span>-- completion) starts a turn with no message — a completion must not resurrect
+<span class="lineno">  737 </span>-- a session the operator put away.
+<span class="lineno">  738 </span>--
+<span class="lineno">  739 </span>-- Callers invoke it only in a @Right (Plain t)@ arm, never before 'route': a
+<span class="lineno">  740 </span>-- slash command is not a message, and @/tab@ keeps owning its own tab
+<span class="lineno">  741 </span>-- lifecycle.
+<span class="lineno">  742 </span>noteInboundMessage :: SendDeps -&gt; SessionMeta -&gt; IO ()
+<span class="lineno">  743 </span><span class="decl"><span class="istickedoff">noteInboundMessage deps meta = do</span>
+<span class="lineno">  744 </span><span class="spaces">  </span><span class="istickedoff">changed &lt;- reactivateForMessage (sdPaths deps) (smId meta)</span>
+<span class="lineno">  745 </span><span class="spaces">  </span><span class="istickedoff">when changed $ do</span>
+<span class="lineno">  746 </span><span class="spaces">    </span><span class="istickedoff">when (shouldAutoTab meta) $</span>
+<span class="lineno">  747 </span><span class="spaces">      </span><span class="istickedoff">ensureTabUnlessClosed (sdPaths deps) (sdTabsHandle deps) <span class="nottickedoff">KindProvider</span> (smId meta)</span>
+<span class="lineno">  748 </span><span class="spaces">    </span><span class="istickedoff">triggerBroadcast deps</span></span>
+<span class="lineno">  749 </span>
+<span class="lineno">  750 </span>loadSessionMeta :: SealPaths -&gt; SessionId -&gt; IO (Maybe SessionMeta)
+<span class="lineno">  751 </span><span class="decl"><span class="istickedoff">loadSessionMeta = readSessionMeta</span></span>
+<span class="lineno">  752 </span>
+<span class="lineno">  753 </span>plainTurn :: SendDeps -&gt; SessionMeta -&gt; Maybe MessageSource -&gt; Text -&gt; IO (Either Text ())
+<span class="lineno">  754 </span><span class="decl"><span class="istickedoff">plainTurn deps meta mSrc t = do</span>
+<span class="lineno">  755 </span><span class="spaces">  </span><span class="istickedoff">tid &lt;- newTurnId</span>
+<span class="lineno">  756 </span><span class="spaces">  </span><span class="istickedoff">plainTurnAccepted deps tid meta mSrc Nothing t []</span></span>
+<span class="lineno">  757 </span>
+<span class="lineno">  758 </span>plainTurnAccepted :: SendDeps -&gt; Text -&gt; SessionMeta -&gt; Maybe MessageSource -&gt; Maybe Int -&gt; Text -&gt; [AttachmentRef] -&gt; IO (Either Text ())
+<span class="lineno">  759 </span><span class="decl"><span class="istickedoff">plainTurnAccepted deps tid meta mSrc mStops t attachments = do</span>
+<span class="lineno">  760 </span><span class="spaces">  </span><span class="istickedoff">td &lt;- mkWebTurnDepsFor deps <span class="nottickedoff">(smId meta)</span></span>
+<span class="lineno">  761 </span><span class="spaces">  </span><span class="istickedoff">caps &lt;- webTurnCaps (sdBroker deps) (sdAskReply deps) (smId meta) (Just tid)</span>
+<span class="lineno">  762 </span><span class="spaces">  </span><span class="istickedoff">untitled &lt;- isNothing &lt;$&gt; firstUserMessageSnippetFast (sdPaths deps) (smId meta)</span>
+<span class="lineno">  763 </span><span class="spaces">  </span><span class="istickedoff">let base = mkWebTurnAdapter deps td caps</span>
+<span class="lineno">  764 </span><span class="spaces">      </span><span class="istickedoff">adapter = base</span>
+<span class="lineno">  765 </span><span class="spaces">        </span><span class="istickedoff">{ taAcceptedStops = mStops</span>
+<span class="lineno">  766 </span><span class="spaces">        </span><span class="istickedoff">, taOnTurnStart = broadcastTurnPhase (sdBroker deps) (smId meta) tid TurnRunning</span>
+<span class="lineno">  767 </span><span class="spaces">        </span><span class="istickedoff">, taOnUserMessage = if untitled then const (Just (triggerBroadcast deps)) else taOnUserMessage base</span>
+<span class="lineno">  768 </span><span class="spaces">        </span><span class="istickedoff">}</span>
+<span class="lineno">  769 </span><span class="spaces">  </span><span class="istickedoff">outcome &lt;- runSessionTurnWithAttachments td adapter meta mSrc t attachments</span>
+<span class="lineno">  770 </span><span class="spaces">  </span><span class="istickedoff">pure (case toError outcome of</span>
+<span class="lineno">  771 </span><span class="spaces">          </span><span class="istickedoff">Just err -&gt; Left <span class="nottickedoff">err</span></span>
+<span class="lineno">  772 </span><span class="spaces">          </span><span class="istickedoff">Nothing  -&gt; Right ())</span></span>
+<span class="lineno">  773 </span>
+<span class="lineno">  774 </span>sendSubagentAgain
+<span class="lineno">  775 </span>  :: SendDeps -&gt; SessionId -&gt; Text -&gt; Text
+<span class="lineno">  776 </span>  -&gt; IO (Either Text ())
+<span class="lineno">  777 </span><span class="decl"><span class="nottickedoff">sendSubagentAgain deps parentSid agentId goal = do</span>
+<span class="lineno">  778 </span><span class="spaces">  </span><span class="nottickedoff">mMeta &lt;- loadSessionMeta (sdPaths deps) parentSid</span>
+<span class="lineno">  779 </span><span class="spaces">  </span><span class="nottickedoff">case mMeta of</span>
+<span class="lineno">  780 </span><span class="spaces">    </span><span class="nottickedoff">Nothing -&gt; pure (Left &quot;session not found&quot;)</span>
+<span class="lineno">  781 </span><span class="spaces">    </span><span class="nottickedoff">Just meta -&gt; sendWith meta</span>
+<span class="lineno">  782 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  783 </span><span class="spaces">    </span><span class="nottickedoff">sendWith meta = do</span>
+<span class="lineno">  784 </span><span class="spaces">      </span><span class="nottickedoff">td &lt;- mkWebTurnDepsFor deps parentSid</span>
+<span class="lineno">  785 </span><span class="spaces">      </span><span class="nottickedoff">caps &lt;- webTurnCaps (sdBroker deps) (sdAskReply deps) parentSid Nothing</span>
+<span class="lineno">  786 </span><span class="spaces">      </span><span class="nottickedoff">let adapter = mkWebTurnAdapter deps td caps</span>
+<span class="lineno">  787 </span><span class="spaces">      </span><span class="nottickedoff">appEnv &lt;- mkEnv (sdLogger deps) defaultConfig</span>
+<span class="lineno">  788 </span><span class="spaces">      </span><span class="nottickedoff">eCfg &lt;- loadRuntimeConfig (prConfigPath (sdProvider deps))</span>
+<span class="lineno">  789 </span><span class="spaces">      </span><span class="nottickedoff">let operatorCeiling = either (const defaultRetrievalMaxScanBytes) retrievalMaxScanBytes eCfg</span>
+<span class="lineno">  790 </span><span class="spaces">          </span><span class="nottickedoff">wiring = taStartWiring adapter (sdBackends deps) parentSid appEnv eCfg operatorCeiling meta</span>
+<span class="lineno">  791 </span><span class="spaces">      </span><span class="nottickedoff">r &lt;- runApp appEnv $ opRun (agentStartOp wiring) localBackend (object</span>
+<span class="lineno">  792 </span><span class="spaces">            </span><span class="nottickedoff">[ &quot;id&quot; .= agentId</span>
+<span class="lineno">  793 </span><span class="spaces">            </span><span class="nottickedoff">, &quot;goal&quot; .= goal</span>
+<span class="lineno">  794 </span><span class="spaces">            </span><span class="nottickedoff">])</span>
+<span class="lineno">  795 </span><span class="spaces">      </span><span class="nottickedoff">pure $ if orIsError r</span>
+<span class="lineno">  796 </span><span class="spaces">        </span><span class="nottickedoff">then Left (T.intercalate &quot;\n&quot; [ t | TrpText t &lt;- orParts r ])</span>
+<span class="lineno">  797 </span><span class="spaces">        </span><span class="nottickedoff">else Right ()</span></span>
+<span class="lineno">  798 </span>
+<span class="lineno">  799 </span>runSlash :: SendDeps -&gt; SessionMeta -&gt; Maybe MessageSource -&gt; Text -&gt; IO SendOutcome
+<span class="lineno">  800 </span><span class="decl"><span class="istickedoff">runSlash deps meta mSrc fullLine = do</span>
+<span class="lineno">  801 </span><span class="spaces">  </span><span class="istickedoff">outVar &lt;- newMVar ([] :: [Text])</span>
+<span class="lineno">  802 </span><span class="spaces">  </span><span class="istickedoff">askCaps &lt;- webAskCaps <span class="nottickedoff">(sdBroker deps)</span> <span class="nottickedoff">(sdAskReply deps)</span> <span class="nottickedoff">(smId meta)</span></span>
+<span class="lineno">  803 </span><span class="spaces">  </span><span class="istickedoff">let caps = askCaps { ccSend = \t' -&gt; modifyMVar_ outVar (\acc -&gt; pure (acc &lt;&gt; [t'])) }</span>
+<span class="lineno">  804 </span><span class="spaces">      </span><span class="istickedoff">sid = smId meta</span>
+<span class="lineno">  805 </span><span class="spaces">  </span><span class="istickedoff">td &lt;- mkWebTurnDepsFor deps <span class="nottickedoff">sid</span></span>
+<span class="lineno">  806 </span><span class="spaces">  </span><span class="istickedoff">let</span>
+<span class="lineno">  807 </span><span class="spaces">      </span><span class="istickedoff">perRequestCallDispatcher = webCallDispatcher <span class="nottickedoff">deps</span> td sid</span>
+<span class="lineno">  808 </span><span class="spaces">  </span><span class="istickedoff">sessionSkills &lt;- sessionSkillBackend td sid</span>
+<span class="lineno">  809 </span><span class="spaces">  </span><span class="istickedoff">let perRequestRegistry = replaceCallSkillSpecs (sdRegistry deps)</span>
+<span class="lineno">  810 </span><span class="spaces">        </span><span class="istickedoff">(skillCommandSpec sessionSkills perRequestCallDispatcher)</span>
+<span class="lineno">  811 </span><span class="spaces">        </span><span class="istickedoff">(callCommandSpec <span class="nottickedoff">perRequestCallDispatcher</span>)</span>
+<span class="lineno">  812 </span><span class="spaces">        </span><span class="istickedoff">(stopCommandSpecForSession (sdAbortReg deps) (bRunRecords (sdBackends deps)) sid</span>
+<span class="lineno">  813 </span><span class="spaces">           </span><span class="istickedoff">(\s -&gt; broadcastTurnsStopping (sdBroker deps) s &gt;&gt; cancelSessionQuestions deps s)</span>
+<span class="lineno">  814 </span><span class="spaces">           </span><span class="istickedoff">(mkStopTranscriptWriter (sdPaths deps) (sdLocks deps) (sdBroker deps)))</span>
+<span class="lineno">  815 </span><span class="spaces">        </span><span class="istickedoff">(modelCommandSpecForSession <span class="nottickedoff">(sdProvider deps)</span> <span class="nottickedoff">(sdPaths deps)</span> <span class="nottickedoff">(pure sid)</span></span>
+<span class="lineno">  816 </span><span class="spaces">           </span><span class="istickedoff"><span class="nottickedoff">(mkModelTranscriptWriter (sdPaths deps) (sdLocks deps) (sdBroker deps))</span>)</span>
+<span class="lineno">  817 </span><span class="spaces">  </span><span class="istickedoff">activeBefore &lt;- readIORef (srActive (sdSession deps))</span>
+<span class="lineno">  818 </span><span class="spaces">  </span><span class="istickedoff">d &lt;- ingest perRequestRegistry (sdPreprocess deps) (RawInbound fullLine)</span>
+<span class="lineno">  819 </span><span class="spaces">  </span><span class="istickedoff">case d of</span>
+<span class="lineno">  820 </span><span class="spaces">    </span><span class="istickedoff">DispatchAction (CommandAction act) -&gt; do</span>
+<span class="lineno">  821 </span><span class="spaces">      </span><span class="istickedoff">mFollowUp &lt;- act caps</span>
+<span class="lineno">  822 </span><span class="spaces">      </span><span class="istickedoff">chunks &lt;- readMVar outVar</span>
+<span class="lineno">  823 </span><span class="spaces">      </span><span class="istickedoff">mNewSid &lt;- newSessionIdIfChangedFrom deps (smId activeBefore)</span>
+<span class="lineno">  824 </span><span class="spaces">      </span><span class="istickedoff">case mFollowUp of</span>
+<span class="lineno">  825 </span><span class="spaces">        </span><span class="istickedoff">Just t -&gt; do</span>
+<span class="lineno">  826 </span><span class="spaces">          </span><span class="istickedoff">_ &lt;- plainTurnWithCaps deps meta <span class="nottickedoff">mSrc</span> <span class="nottickedoff">caps</span> <span class="nottickedoff">t</span></span>
+<span class="lineno">  827 </span><span class="spaces">          </span><span class="istickedoff">pure (SendSlash (T.intercalate <span class="nottickedoff">&quot;\n&quot;</span> chunks) mNewSid)</span>
+<span class="lineno">  828 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; pure (SendSlash (T.intercalate &quot;\n&quot; chunks) mNewSid)</span>
+<span class="lineno">  829 </span><span class="spaces">    </span><span class="istickedoff">ShowText t -&gt; pure (SendSlash t Nothing)</span>
+<span class="lineno">  830 </span><span class="spaces">    </span><span class="istickedoff">Rejected t -&gt; <span class="nottickedoff">pure (SendError 400 t)</span></span>
+<span class="lineno">  831 </span><span class="spaces">    </span><span class="istickedoff">PlainMessage t -&gt; <span class="nottickedoff">do</span></span>
+<span class="lineno">  832 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">er &lt;- plainTurnWithCaps deps meta mSrc caps t</span></span>
+<span class="lineno">  833 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">case er of</span></span>
+<span class="lineno">  834 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">Left err -&gt; pure (SendError 400 err)</span></span>
+<span class="lineno">  835 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">Right () -&gt; do</span></span>
+<span class="lineno">  836 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">chunks &lt;- readMVar outVar</span></span>
+<span class="lineno">  837 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">pure (SendSlash (T.intercalate &quot;\n&quot; chunks) Nothing)</span></span></span>
+<span class="lineno">  838 </span>
+<span class="lineno">  839 </span>newSessionIdIfChangedFrom :: SendDeps -&gt; SessionId -&gt; IO (Maybe SessionId)
+<span class="lineno">  840 </span><span class="decl"><span class="istickedoff">newSessionIdIfChangedFrom deps beforeSid = do</span>
+<span class="lineno">  841 </span><span class="spaces">  </span><span class="istickedoff">active &lt;- readIORef (srActive (sdSession deps))</span>
+<span class="lineno">  842 </span><span class="spaces">  </span><span class="istickedoff">if <span class="tickonlytrue">smId active == beforeSid</span></span>
+<span class="lineno">  843 </span><span class="spaces">    </span><span class="istickedoff">then pure Nothing</span>
+<span class="lineno">  844 </span><span class="spaces">    </span><span class="istickedoff">else <span class="nottickedoff">pure (Just (smId active))</span></span></span>
+<span class="lineno">  845 </span>
+<span class="lineno">  846 </span>plainTurnWithCaps :: SendDeps -&gt; SessionMeta -&gt; Maybe MessageSource -&gt; ChannelCaps -&gt; Text -&gt; IO (Either Text ())
+<span class="lineno">  847 </span><span class="decl"><span class="istickedoff">plainTurnWithCaps deps meta mSrc caps t = do</span>
+<span class="lineno">  848 </span><span class="spaces">  </span><span class="istickedoff">td &lt;- mkWebTurnDepsFor deps <span class="nottickedoff">(smId meta)</span></span>
+<span class="lineno">  849 </span><span class="spaces">  </span><span class="istickedoff">let adapter = mkWebTurnAdapter deps <span class="nottickedoff">td</span> <span class="nottickedoff">caps</span></span>
+<span class="lineno">  850 </span><span class="spaces">  </span><span class="istickedoff">outcome &lt;- runSessionTurn td adapter meta <span class="nottickedoff">mSrc</span> <span class="nottickedoff">t</span></span>
+<span class="lineno">  851 </span><span class="spaces">  </span><span class="istickedoff">pure <span class="nottickedoff">(case toError outcome of</span></span>
+<span class="lineno">  852 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">Just err -&gt; Left err</span></span>
+<span class="lineno">  853 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">Nothing  -&gt; Right ())</span></span></span>
+<span class="lineno">  854 </span>
+<span class="lineno">  855 </span>webCallDispatcher :: SendDeps -&gt; TurnDeps -&gt; SessionId -&gt; CallDispatcher
+<span class="lineno">  856 </span><span class="decl"><span class="istickedoff">webCallDispatcher deps td sid callOpName val = do</span>
+<span class="lineno">  857 </span><span class="spaces">  </span><span class="istickedoff">caps &lt;- webAskCaps <span class="nottickedoff">(sdBroker deps)</span> <span class="nottickedoff">(sdAskReply deps)</span> <span class="nottickedoff">sid</span></span>
+<span class="lineno">  858 </span><span class="spaces">  </span><span class="istickedoff">TurnEngine.callDispatcher td <span class="nottickedoff">caps</span> sid &quot;web&quot; callOpName val</span></span>
+<span class="lineno">  859 </span>
+<span class="lineno">  860 </span>webAskCaps
+<span class="lineno">  861 </span>  :: Maybe StreamBroker -&gt; AskReplyStore -&gt; SessionId -&gt; IO ChannelCaps
+<span class="lineno">  862 </span><span class="decl"><span class="istickedoff">webAskCaps mBroker store sid = webTurnCaps mBroker store sid Nothing</span></span>
+<span class="lineno">  863 </span>
+<span class="lineno">  864 </span>data LiveResponse = LiveResponse
+<span class="lineno">  865 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_liveResponse_id</span></span></span> :: !(Maybe Text)
+<span class="lineno">  866 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_liveResponse_rev</span></span></span> :: !Int
+<span class="lineno">  867 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_liveResponse_text</span></span></span> :: !Text
+<span class="lineno">  868 </span>  }
+<span class="lineno">  869 </span>
+<span class="lineno">  870 </span>webTurnCaps
+<span class="lineno">  871 </span>  :: Maybe StreamBroker -&gt; AskReplyStore -&gt; SessionId -&gt; Maybe Text -&gt; IO ChannelCaps
+<span class="lineno">  872 </span><span class="decl"><span class="istickedoff">webTurnCaps mBroker store sid mTurnId = do</span>
+<span class="lineno">  873 </span><span class="spaces">  </span><span class="istickedoff">accRef &lt;- newIORef (&quot;&quot; :: Text)</span>
+<span class="lineno">  874 </span><span class="spaces">  </span><span class="istickedoff">respRef &lt;- newIORef LiveResponse { _liveResponse_id = Nothing, _liveResponse_rev = 0, _liveResponse_text = &quot;&quot; }</span>
+<span class="lineno">  875 </span><span class="spaces">  </span><span class="istickedoff">shownRef &lt;- newIORef <span class="nottickedoff">(&quot;&quot; :: Text)</span></span>
+<span class="lineno">  876 </span><span class="spaces">  </span><span class="istickedoff">lastEditRef &lt;- newIORef (Nothing :: Maybe UTCTime)</span>
+<span class="lineno">  877 </span><span class="spaces">  </span><span class="istickedoff">lastLenRef &lt;- newIORef (0 :: Int)</span>
+<span class="lineno">  878 </span><span class="spaces">  </span><span class="istickedoff">let caps = def</span>
+<span class="lineno">  879 </span><span class="spaces">        </span><span class="istickedoff">{ ccSend = \delta -&gt; case mBroker of</span>
+<span class="lineno">  880 </span><span class="spaces">            </span><span class="istickedoff">Nothing -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  881 </span><span class="spaces">            </span><span class="istickedoff">Just broker -&gt; do</span>
+<span class="lineno">  882 </span><span class="spaces">              </span><span class="istickedoff">acc &lt;- atomicModifyIORef' accRef (\a -&gt; (a &lt;&gt; delta, a &lt;&gt; delta))</span>
+<span class="lineno">  883 </span><span class="spaces">              </span><span class="istickedoff">_ &lt;- atomicModifyIORef' respRef (\r -&gt; (r { _liveResponse_text = _liveResponse_text r &lt;&gt; delta }, ()))</span>
+<span class="lineno">  884 </span><span class="spaces">              </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">  885 </span><span class="spaces">              </span><span class="istickedoff">mLast &lt;- readIORef lastEditRef</span>
+<span class="lineno">  886 </span><span class="spaces">              </span><span class="istickedoff">lastLen &lt;- readIORef lastLenRef</span>
+<span class="lineno">  887 </span><span class="spaces">              </span><span class="istickedoff">let newLen = T.length acc - lastLen</span>
+<span class="lineno">  888 </span><span class="spaces">              </span><span class="istickedoff">when (shouldEdit streamUpdateConfig now mLast newLen) $ do</span>
+<span class="lineno">  889 </span><span class="spaces">                </span><span class="istickedoff">live &lt;- atomicModifyIORef' respRef (\r -&gt;</span>
+<span class="lineno">  890 </span><span class="spaces">                  </span><span class="istickedoff">let r' = r { _liveResponse_rev = _liveResponse_rev r + 1 } in (r', r'))</span>
+<span class="lineno">  891 </span><span class="spaces">                </span><span class="istickedoff">for_ ((,) &lt;$&gt; _liveResponse_id live &lt;*&gt; mTurnId) $ \(rid, tid) -&gt;</span>
+<span class="lineno">  892 </span><span class="spaces">                  </span><span class="istickedoff">setLiveReply broker sid LiveReply</span>
+<span class="lineno">  893 </span><span class="spaces">                    </span><span class="istickedoff">{ _liveReply_responseId = rid, _liveReply_turnId = Just tid</span>
+<span class="lineno">  894 </span><span class="spaces">                    </span><span class="istickedoff">, _liveReply_rev = _liveResponse_rev live, _liveReply_text = _liveResponse_text live }</span>
+<span class="lineno">  895 </span><span class="spaces">                </span><span class="istickedoff">broadcast broker (BeEntryUpdate sid (streamingEntryJson</span>
+<span class="lineno">  896 </span><span class="spaces">                  </span><span class="istickedoff">(_liveResponse_text live) acc (_liveResponse_id live) mTurnId (_liveResponse_rev live)))</span>
+<span class="lineno">  897 </span><span class="spaces">                </span><span class="istickedoff">writeIORef shownRef (_liveResponse_text live)</span>
+<span class="lineno">  898 </span><span class="spaces">                </span><span class="istickedoff">writeIORef lastEditRef (Just now)</span>
+<span class="lineno">  899 </span><span class="spaces">                </span><span class="istickedoff">writeIORef lastLenRef (T.length acc)</span>
+<span class="lineno">  900 </span><span class="spaces">        </span><span class="istickedoff">, ccResponseStart = do</span>
+<span class="lineno">  901 </span><span class="spaces">            </span><span class="istickedoff">rid &lt;- (&quot;r_&quot; &lt;&gt;) . harnessIdToText &lt;$&gt; newHarnessId</span>
+<span class="lineno">  902 </span><span class="spaces">            </span><span class="istickedoff">writeIORef respRef LiveResponse { _liveResponse_id = Just rid, _liveResponse_rev = 0, _liveResponse_text = &quot;&quot; }</span>
+<span class="lineno">  903 </span><span class="spaces">            </span><span class="istickedoff">writeIORef shownRef &quot;&quot;</span>
+<span class="lineno">  904 </span><span class="spaces">            </span><span class="istickedoff">for_ mBroker (`clearLiveReply` sid)</span>
+<span class="lineno">  905 </span><span class="spaces">            </span><span class="istickedoff">pure (Map.fromList ((&quot;responseId&quot;, A.String rid) : [ (&quot;turnId&quot;, A.String t) | Just t &lt;- [mTurnId] ]))</span>
+<span class="lineno">  906 </span><span class="spaces">        </span><span class="istickedoff">, ccResponseRestart = do</span>
+<span class="lineno">  907 </span><span class="spaces">            </span><span class="istickedoff">r &lt;- readIORef respRef</span>
+<span class="lineno">  908 </span><span class="spaces">            </span><span class="istickedoff">let dead = _liveResponse_text r</span>
+<span class="lineno">  909 </span><span class="spaces">            </span><span class="istickedoff">shown &lt;- readIORef shownRef</span>
+<span class="lineno">  910 </span><span class="spaces">            </span><span class="istickedoff">writeIORef shownRef <span class="nottickedoff">&quot;&quot;</span></span>
+<span class="lineno">  911 </span><span class="spaces">            </span><span class="istickedoff">acc &lt;- atomicModifyIORef' accRef (\a -&gt;</span>
+<span class="lineno">  912 </span><span class="spaces">              </span><span class="istickedoff">let a' = if <span class="tickonlytrue">dead `T.isSuffixOf` a</span> then T.dropEnd (T.length dead) a else <span class="nottickedoff">a</span></span>
+<span class="lineno">  913 </span><span class="spaces">              </span><span class="istickedoff">in (a', a'))</span>
+<span class="lineno">  914 </span><span class="spaces">            </span><span class="istickedoff">writeIORef respRef r { _liveResponse_text = &quot;&quot; }</span>
+<span class="lineno">  915 </span><span class="spaces">            </span><span class="istickedoff">writeIORef lastEditRef <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  916 </span><span class="spaces">            </span><span class="istickedoff">writeIORef lastLenRef (T.length acc)</span>
+<span class="lineno">  917 </span><span class="spaces">            </span><span class="istickedoff">unless (T.null shown) $ for_ mBroker $ \broker -&gt; do</span>
+<span class="lineno">  918 </span><span class="spaces">              </span><span class="istickedoff">live &lt;- atomicModifyIORef' respRef (\x -&gt;</span>
+<span class="lineno">  919 </span><span class="spaces">                </span><span class="istickedoff">let x' = x { _liveResponse_rev = _liveResponse_rev x + 1 } in (x', x'))</span>
+<span class="lineno">  920 </span><span class="spaces">              </span><span class="istickedoff">for_ (<span class="nottickedoff">(,)</span> &lt;$&gt; _liveResponse_id live &lt;*&gt; mTurnId) $ <span class="nottickedoff">\(rid, tid) -&gt;</span></span>
+<span class="lineno">  921 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">setLiveReply broker sid LiveReply</span></span>
+<span class="lineno">  922 </span><span class="spaces">                  </span><span class="istickedoff"><span class="nottickedoff">{ _liveReply_responseId = rid, _liveReply_turnId = Just tid</span></span>
+<span class="lineno">  923 </span><span class="spaces">                  </span><span class="istickedoff"><span class="nottickedoff">, _liveReply_rev = _liveResponse_rev live, _liveReply_text = &quot;&quot; }</span></span>
+<span class="lineno">  924 </span><span class="spaces">              </span><span class="istickedoff">broadcast broker (BeEntryUpdate sid (streamingEntryJson</span>
+<span class="lineno">  925 </span><span class="spaces">                </span><span class="istickedoff">&quot;&quot; acc (_liveResponse_id live) mTurnId (_liveResponse_rev live)))</span>
+<span class="lineno">  926 </span><span class="spaces">        </span><span class="istickedoff">, ccPrompt = \(AskPrompt q opts kind) -&gt; do</span>
+<span class="lineno">  927 </span><span class="spaces">            </span><span class="istickedoff">askIdRef &lt;- newIORef <span class="nottickedoff">(Nothing :: Maybe AskId)</span></span>
+<span class="lineno">  928 </span><span class="spaces">            </span><span class="istickedoff">let notify qid = do</span>
+<span class="lineno">  929 </span><span class="spaces">                  </span><span class="istickedoff">writeIORef askIdRef (Just qid)</span>
+<span class="lineno">  930 </span><span class="spaces">                  </span><span class="istickedoff">announceAsk mBroker store sid <span class="nottickedoff">q</span> <span class="nottickedoff">opts</span> <span class="nottickedoff">kind</span> <span class="nottickedoff">qid</span></span>
+<span class="lineno">  931 </span><span class="spaces">                </span><span class="istickedoff">reportNeedsYou = reportSessionAsks mBroker store sid</span>
+<span class="lineno">  932 </span><span class="spaces">                </span><span class="istickedoff">cleanup = do</span>
+<span class="lineno">  933 </span><span class="spaces">                  </span><span class="istickedoff">mQid &lt;- readIORef askIdRef</span>
+<span class="lineno">  934 </span><span class="spaces">                  </span><span class="istickedoff">for_ mQid $ \qid -&gt; do</span>
+<span class="lineno">  935 </span><span class="spaces">                    </span><span class="istickedoff">_ &lt;- cancelAsk store qid</span>
+<span class="lineno">  936 </span><span class="spaces">                    </span><span class="istickedoff">broadcastAskResolved mBroker sid <span class="nottickedoff">qid</span> <span class="nottickedoff">&quot;cancelled&quot;</span></span>
+<span class="lineno">  937 </span><span class="spaces">            </span><span class="istickedoff">outcome &lt;- ((case kind of</span>
+<span class="lineno">  938 </span><span class="spaces">              </span><span class="istickedoff">AkGate -&gt; <span class="nottickedoff">askGate store sid q Nothing notify</span></span>
+<span class="lineno">  939 </span><span class="spaces">              </span><span class="istickedoff">AkAskHuman -&gt; do</span>
+<span class="lineno">  940 </span><span class="spaces">                </span><span class="istickedoff">r &lt;- askHumanWithOptions store sid q opts notify</span>
+<span class="lineno">  941 </span><span class="spaces">                </span><span class="istickedoff">pure (fmap (AskReply <span class="nottickedoff">ScopeOnce</span>) r))</span>
+<span class="lineno">  942 </span><span class="spaces">              </span><span class="istickedoff">`onException` cleanup)</span>
+<span class="lineno">  943 </span><span class="spaces">              </span><span class="istickedoff">`finally` reportNeedsYou</span>
+<span class="lineno">  944 </span><span class="spaces">            </span><span class="istickedoff">pure $ case (kind, outcome) of</span>
+<span class="lineno">  945 </span><span class="spaces">              </span><span class="istickedoff">(_, Right ar) -&gt; arText ar</span>
+<span class="lineno">  946 </span><span class="spaces">              </span><span class="istickedoff">(AkGate, Left AoTimedOut) -&gt; <span class="nottickedoff">sentinelTimedOut</span></span>
+<span class="lineno">  947 </span><span class="spaces">              </span><span class="istickedoff">(AkGate, Left _) -&gt; <span class="nottickedoff">sentinelCancelled</span></span>
+<span class="lineno">  948 </span><span class="spaces">              </span><span class="istickedoff">(AkAskHuman, Left AoTimedOut) -&gt; <span class="nottickedoff">&quot;(timed out — no answer given)&quot;</span></span>
+<span class="lineno">  949 </span><span class="spaces">              </span><span class="istickedoff">(AkAskHuman, Left AoCancelled) -&gt; &quot;(cancelled — no answer given)&quot;</span>
+<span class="lineno">  950 </span><span class="spaces">              </span><span class="istickedoff">(AkAskHuman, Left AoAnswered) -&gt; <span class="nottickedoff">&quot;(no answer given)&quot;</span></span>
+<span class="lineno">  951 </span><span class="spaces">        </span><span class="istickedoff">}</span>
+<span class="lineno">  952 </span><span class="spaces">  </span><span class="istickedoff">pure caps</span></span>
+<span class="lineno">  953 </span>
+<span class="lineno">  954 </span>streamUpdateConfig :: StreamProgressConfig
+<span class="lineno">  955 </span><span class="decl"><span class="istickedoff">streamUpdateConfig = StreamProgressConfig</span>
+<span class="lineno">  956 </span><span class="spaces">  </span><span class="istickedoff">{ spcEnabled = <span class="nottickedoff">True</span></span>
+<span class="lineno">  957 </span><span class="spaces">  </span><span class="istickedoff">, spcEditIntervalMs = 1500</span>
+<span class="lineno">  958 </span><span class="spaces">  </span><span class="istickedoff">, spcBufferThreshold = 80</span>
+<span class="lineno">  959 </span><span class="spaces">  </span><span class="istickedoff">, spcCursor = <span class="nottickedoff">&quot;\x2589&quot;</span></span>
+<span class="lineno">  960 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  961 </span>
+<span class="lineno">  962 </span>streamingEntryJson :: Text -&gt; Text -&gt; Maybe Text -&gt; Maybe Text -&gt; Int -&gt; Value
+<span class="lineno">  963 </span><span class="decl"><span class="istickedoff">streamingEntryJson text turnText mResponseId mTurnId rev = object</span>
+<span class="lineno">  964 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;id&quot;        .= (&quot;streaming&quot; :: Text)</span>
+<span class="lineno">  965 </span><span class="spaces">  </span><span class="istickedoff">, &quot;turnText&quot;  .= turnText</span>
+<span class="lineno">  966 </span><span class="spaces">  </span><span class="istickedoff">, &quot;responseId&quot; .= mResponseId</span>
+<span class="lineno">  967 </span><span class="spaces">  </span><span class="istickedoff">, &quot;turnId&quot;    .= mTurnId</span>
+<span class="lineno">  968 </span><span class="spaces">  </span><span class="istickedoff">, &quot;rev&quot;       .= rev</span>
+<span class="lineno">  969 </span><span class="spaces">  </span><span class="istickedoff">, &quot;timestamp&quot; .= (&quot;&quot; :: Text)</span>
+<span class="lineno">  970 </span><span class="spaces">  </span><span class="istickedoff">, &quot;direction&quot; .= (&quot;response&quot; :: Text)</span>
+<span class="lineno">  971 </span><span class="spaces">  </span><span class="istickedoff">, &quot;payload&quot;   .= object</span>
+<span class="lineno">  972 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;content&quot; .= [object [&quot;type&quot; .= (&quot;text&quot; :: Text), &quot;text&quot; .= text]]</span>
+<span class="lineno">  973 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  974 </span><span class="spaces">  </span><span class="istickedoff">, &quot;harness&quot;   .= (Nothing :: Maybe Text)</span>
+<span class="lineno">  975 </span><span class="spaces">  </span><span class="istickedoff">, &quot;model&quot;     .= (Nothing :: Maybe Text)</span>
+<span class="lineno">  976 </span><span class="spaces">  </span><span class="istickedoff">, &quot;channel&quot;   .= (Nothing :: Maybe Text)</span>
+<span class="lineno">  977 </span><span class="spaces">  </span><span class="istickedoff">, &quot;userId&quot;    .= (Nothing :: Maybe Text)</span>
+<span class="lineno">  978 </span><span class="spaces">  </span><span class="istickedoff">, &quot;internal&quot;  .= (Nothing :: Maybe Bool)</span>
+<span class="lineno">  979 </span><span class="spaces">  </span><span class="istickedoff">, &quot;raw&quot;       .= (&quot;&quot; :: Text)</span>
+<span class="lineno">  980 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  981 </span>
+<span class="lineno">  982 </span>cancelSessionQuestions :: SendDeps -&gt; SessionId -&gt; IO ()
+<span class="lineno">  983 </span><span class="decl"><span class="istickedoff">cancelSessionQuestions deps sid = do</span>
+<span class="lineno">  984 </span><span class="spaces">  </span><span class="istickedoff">open &lt;- pendingForSession (sdAskReply deps) sid</span>
+<span class="lineno">  985 </span><span class="spaces">  </span><span class="istickedoff">cancelSessionAsks (sdAskReply deps) sid</span>
+<span class="lineno">  986 </span><span class="spaces">  </span><span class="istickedoff">for_ open $ \q -&gt; broadcastAskResolved (sdBroker deps) sid <span class="nottickedoff">(pqiId q)</span> <span class="nottickedoff">&quot;cancelled&quot;</span></span></span>
+<span class="lineno">  987 </span>
+<span class="lineno">  988 </span>broadcastAskResolved
+<span class="lineno">  989 </span>  :: Maybe StreamBroker -&gt; SessionId -&gt; AskId -&gt; Text -&gt; IO ()
+<span class="lineno">  990 </span><span class="decl"><span class="istickedoff">broadcastAskResolved mBroker sid qid resolution =</span>
+<span class="lineno">  991 </span><span class="spaces">  </span><span class="istickedoff">case mBroker of</span>
+<span class="lineno">  992 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  993 </span><span class="spaces">    </span><span class="istickedoff">Just broker -&gt;</span>
+<span class="lineno">  994 </span><span class="spaces">      </span><span class="istickedoff">broadcast broker (BeAskResolved sid <span class="nottickedoff">(object</span></span>
+<span class="lineno">  995 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">[ &quot;id&quot; .= askIdText qid</span></span>
+<span class="lineno">  996 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">, &quot;resolution&quot; .= resolution</span></span>
+<span class="lineno">  997 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">])</span>)</span></span>
+<span class="lineno">  998 </span>
+<span class="lineno">  999 </span>handleSetupRepo :: SendDeps -&gt; SessionId -&gt; Text -&gt; Maybe Text -&gt; IO (Either Text Text)
+<span class="lineno"> 1000 </span><span class="decl"><span class="istickedoff">handleSetupRepo deps sid url mBranch =</span>
+<span class="lineno"> 1001 </span><span class="spaces">  </span><span class="istickedoff">case validateSetupRepoArgs url mBranch of</span>
+<span class="lineno"> 1002 </span><span class="spaces">    </span><span class="istickedoff">Left err -&gt; pure (Left err)</span>
+<span class="lineno"> 1003 </span><span class="spaces">    </span><span class="istickedoff">Right (cleanUrl, validBranch) -&gt; do</span>
+<span class="lineno"> 1004 </span><span class="spaces">      </span><span class="istickedoff">mMeta &lt;- loadSessionMeta (sdPaths deps) sid</span>
+<span class="lineno"> 1005 </span><span class="spaces">      </span><span class="istickedoff">case mMeta of</span>
+<span class="lineno"> 1006 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">pure (Left &quot;session not found&quot;)</span></span>
+<span class="lineno"> 1007 </span><span class="spaces">        </span><span class="istickedoff">Just _targetMeta -&gt; do</span>
+<span class="lineno"> 1008 </span><span class="spaces">          </span><span class="istickedoff">td &lt;- mkWebTurnDepsFor deps <span class="nottickedoff">sid</span></span>
+<span class="lineno"> 1009 </span><span class="spaces">          </span><span class="istickedoff">let dispatcher = webCallDispatcher <span class="nottickedoff">deps</span> td sid</span>
+<span class="lineno"> 1010 </span><span class="spaces">              </span><span class="istickedoff">payload = setupRepoInput cleanUrl (fmap <span class="nottickedoff">branchNameText</span> validBranch)</span>
+<span class="lineno"> 1011 </span><span class="spaces">          </span><span class="istickedoff">res &lt;- dispatcher (OpName &quot;SETUP_REPO&quot;) payload</span>
+<span class="lineno"> 1012 </span><span class="spaces">          </span><span class="istickedoff">case res of</span>
+<span class="lineno"> 1013 </span><span class="spaces">            </span><span class="istickedoff">Left dErr -&gt; pure (Left (&quot;SETUP_REPO dispatch failed: &quot; &lt;&gt; renderDispatchError dErr))</span>
+<span class="lineno"> 1014 </span><span class="spaces">            </span><span class="istickedoff">Right opRes -&gt;</span>
+<span class="lineno"> 1015 </span><span class="spaces">              </span><span class="istickedoff">if <span class="tickonlyfalse">orIsError opRes</span></span>
+<span class="lineno"> 1016 </span><span class="spaces">                </span><span class="istickedoff">then <span class="nottickedoff">pure (Left (opResultText opRes))</span></span>
+<span class="lineno"> 1017 </span><span class="spaces">                </span><span class="istickedoff">else pure (Right (opResultText opRes))</span></span>
+<span class="lineno"> 1018 </span>
+<span class="lineno"> 1019 </span>setupRepoInput :: Text -&gt; Maybe Text -&gt; Value
+<span class="lineno"> 1020 </span><span class="decl"><span class="istickedoff">setupRepoInput url mBranch =</span>
+<span class="lineno"> 1021 </span><span class="spaces">  </span><span class="istickedoff">case fmap T.strip mBranch of</span>
+<span class="lineno"> 1022 </span><span class="spaces">    </span><span class="istickedoff">Just b | not (T.null b) -&gt; object [&quot;url&quot; .= url, &quot;branch&quot; .= b]</span>
+<span class="lineno"> 1023 </span><span class="spaces">    </span><span class="istickedoff">_                       -&gt; object [&quot;url&quot; .= url]</span></span>
+<span class="lineno"> 1024 </span>
+<span class="lineno"> 1025 </span>validateSetupRepoArgs :: Text -&gt; Maybe Text -&gt; Either Text (Text, Maybe BranchName)
+<span class="lineno"> 1026 </span><span class="decl"><span class="istickedoff">validateSetupRepoArgs url mBranch = parseSetupRepoInput (setupRepoInput url mBranch)</span></span>
+<span class="lineno"> 1027 </span>
+<span class="lineno"> 1028 </span>opResultText :: OpResult -&gt; Text
+<span class="lineno"> 1029 </span><span class="decl"><span class="istickedoff">opResultText r = T.intercalate <span class="nottickedoff">&quot;\n&quot;</span> [ t | TrpText t &lt;- orParts r ]</span></span>
+<span class="lineno"> 1030 </span>
+<span class="lineno"> 1031 </span>handleAnswerDelivery
+<span class="lineno"> 1032 </span>  :: SendDeps -&gt; SessionId -&gt; Text -&gt; ApprovalScope -&gt; IO (Either Text Bool)
+<span class="lineno"> 1033 </span><span class="decl"><span class="istickedoff">handleAnswerDelivery deps sid qidTxt scope =</span>
+<span class="lineno"> 1034 </span><span class="spaces">  </span><span class="istickedoff">case parseAskId qidTxt of</span>
+<span class="lineno"> 1035 </span><span class="spaces">    </span><span class="istickedoff">Left e -&gt; <span class="nottickedoff">pure (Left e)</span></span>
+<span class="lineno"> 1036 </span><span class="spaces">    </span><span class="istickedoff">Right qid -&gt; do</span>
+<span class="lineno"> 1037 </span><span class="spaces">      </span><span class="istickedoff">let <span class="nottickedoff">reply = AskReply scope (approvalScopeText scope)</span></span>
+<span class="lineno"> 1038 </span><span class="spaces">      </span><span class="istickedoff">accepted &lt;- deliverAnswer (sdAskReply deps) qid <span class="nottickedoff">reply</span></span>
+<span class="lineno"> 1039 </span><span class="spaces">      </span><span class="istickedoff">when accepted $ do</span>
+<span class="lineno"> 1040 </span><span class="spaces">        </span><span class="istickedoff">broadcastAskResolved (sdBroker deps) <span class="nottickedoff">sid</span> <span class="nottickedoff">qid</span> <span class="nottickedoff">&quot;answered&quot;</span></span>
+<span class="lineno"> 1041 </span><span class="spaces">        </span><span class="istickedoff">mMeta &lt;- loadSessionMeta (sdPaths deps) sid</span>
+<span class="lineno"> 1042 </span><span class="spaces">        </span><span class="istickedoff">for_ mMeta (noteInboundMessage deps)</span>
+<span class="lineno"> 1043 </span><span class="spaces">      </span><span class="istickedoff">pure (Right accepted)</span></span>
+<span class="lineno"> 1044 </span>
+<span class="lineno"> 1045 </span>handleAnswerTextDelivery
+<span class="lineno"> 1046 </span>  :: SendDeps -&gt; SessionId -&gt; Text -&gt; Text -&gt; IO (Either Text Bool)
+<span class="lineno"> 1047 </span><span class="decl"><span class="istickedoff">handleAnswerTextDelivery deps sid qidTxt answerText =</span>
+<span class="lineno"> 1048 </span><span class="spaces">  </span><span class="istickedoff">case parseAskId qidTxt of</span>
+<span class="lineno"> 1049 </span><span class="spaces">    </span><span class="istickedoff">Left e -&gt; <span class="nottickedoff">pure (Left e)</span></span>
+<span class="lineno"> 1050 </span><span class="spaces">    </span><span class="istickedoff">Right qid -&gt; do</span>
+<span class="lineno"> 1051 </span><span class="spaces">      </span><span class="istickedoff">mKind &lt;- lookupAskKind (sdAskReply deps) qid</span>
+<span class="lineno"> 1052 </span><span class="spaces">      </span><span class="istickedoff">let accept reply = do</span>
+<span class="lineno"> 1053 </span><span class="spaces">            </span><span class="istickedoff">accepted &lt;- deliverAnswer (sdAskReply deps) qid reply</span>
+<span class="lineno"> 1054 </span><span class="spaces">            </span><span class="istickedoff">when accepted $ do</span>
+<span class="lineno"> 1055 </span><span class="spaces">              </span><span class="istickedoff">broadcastAskResolved (sdBroker deps) <span class="nottickedoff">sid</span> <span class="nottickedoff">qid</span> <span class="nottickedoff">&quot;answered&quot;</span></span>
+<span class="lineno"> 1056 </span><span class="spaces">              </span><span class="istickedoff">mMeta &lt;- loadSessionMeta (sdPaths deps) sid</span>
+<span class="lineno"> 1057 </span><span class="spaces">              </span><span class="istickedoff">for_ mMeta (noteInboundMessage deps)</span>
+<span class="lineno"> 1058 </span><span class="spaces">            </span><span class="istickedoff">pure (Right accepted)</span>
+<span class="lineno"> 1059 </span><span class="spaces">      </span><span class="istickedoff">case mKind of</span>
+<span class="lineno"> 1060 </span><span class="spaces">        </span><span class="istickedoff">Just AkGate -&gt;</span>
+<span class="lineno"> 1061 </span><span class="spaces">          </span><span class="istickedoff">case gateDeliveryWord answerText of</span>
+<span class="lineno"> 1062 </span><span class="spaces">            </span><span class="istickedoff">Just scope -&gt; accept (AskReply scope (approvalScopeText scope))</span>
+<span class="lineno"> 1063 </span><span class="spaces">            </span><span class="istickedoff">Nothing -&gt; pure (Left <span class="nottickedoff">&quot;gate questions accept only approval scope words (e.g. 'allow once', 'reject')&quot;</span>)</span>
+<span class="lineno"> 1064 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; accept <span class="nottickedoff">(AskReply ScopeOnce answerText)</span></span></span>
+<span class="lineno"> 1065 </span>
+<span class="lineno"> 1066 </span>parseAnswerBody :: BL.ByteString -&gt; Either Text (Either ApprovalScope Text)
+<span class="lineno"> 1067 </span><span class="decl"><span class="istickedoff">parseAnswerBody body =</span>
+<span class="lineno"> 1068 </span><span class="spaces">  </span><span class="istickedoff">case A.decode body :: Maybe A.Value of</span>
+<span class="lineno"> 1069 </span><span class="spaces">    </span><span class="istickedoff">Just (A.Object o) -&gt;</span>
+<span class="lineno"> 1070 </span><span class="spaces">      </span><span class="istickedoff">let mScope  = KeyMap.lookup (Key.fromText &quot;scope&quot;) o</span>
+<span class="lineno"> 1071 </span><span class="spaces">          </span><span class="istickedoff">mAnswer = KeyMap.lookup (Key.fromText &quot;answer&quot;) o</span>
+<span class="lineno"> 1072 </span><span class="spaces">      </span><span class="istickedoff">in case (mScope, mAnswer) of</span>
+<span class="lineno"> 1073 </span><span class="spaces">        </span><span class="istickedoff">(Just (A.String t), Nothing) -&gt;</span>
+<span class="lineno"> 1074 </span><span class="spaces">          </span><span class="istickedoff">case parseApprovalScope t of</span>
+<span class="lineno"> 1075 </span><span class="spaces">            </span><span class="istickedoff">Right scope -&gt; Right (Left scope)</span>
+<span class="lineno"> 1076 </span><span class="spaces">            </span><span class="istickedoff">Left e -&gt; <span class="nottickedoff">Left e</span></span>
+<span class="lineno"> 1077 </span><span class="spaces">        </span><span class="istickedoff">(Nothing, Just (A.String t)) -&gt; Right (Right t)</span>
+<span class="lineno"> 1078 </span><span class="spaces">        </span><span class="istickedoff">(Just _, Just _) -&gt; Left <span class="nottickedoff">&quot;ambiguous: send either {scope} or {answer}, not both&quot;</span></span>
+<span class="lineno"> 1079 </span><span class="spaces">        </span><span class="istickedoff">(Nothing, Nothing) -&gt; Left <span class="nottickedoff">&quot;missing 'scope' or 'answer' field&quot;</span></span>
+<span class="lineno"> 1080 </span><span class="spaces">        </span><span class="istickedoff">(Just _, Nothing) -&gt; <span class="nottickedoff">Left &quot;invalid 'scope' field (expected a string)&quot;</span></span>
+<span class="lineno"> 1081 </span><span class="spaces">        </span><span class="istickedoff">(Nothing, Just _) -&gt; <span class="nottickedoff">Left &quot;invalid 'answer' field (expected a string)&quot;</span></span>
+<span class="lineno"> 1082 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Left &quot;invalid JSON body&quot;</span></span></span>
+<span class="lineno"> 1083 </span>
+<span class="lineno"> 1084 </span>handleAskCancel
+<span class="lineno"> 1085 </span>  :: SendDeps -&gt; SessionId -&gt; Text -&gt; IO (Either Text Bool)
+<span class="lineno"> 1086 </span><span class="decl"><span class="istickedoff">handleAskCancel deps sid qidTxt =</span>
+<span class="lineno"> 1087 </span><span class="spaces">  </span><span class="istickedoff">case parseAskId qidTxt of</span>
+<span class="lineno"> 1088 </span><span class="spaces">    </span><span class="istickedoff">Left e -&gt; <span class="nottickedoff">pure (Left e)</span></span>
+<span class="lineno"> 1089 </span><span class="spaces">    </span><span class="istickedoff">Right qid -&gt; do</span>
+<span class="lineno"> 1090 </span><span class="spaces">      </span><span class="istickedoff">mKind &lt;- lookupAskKind (sdAskReply deps) qid</span>
+<span class="lineno"> 1091 </span><span class="spaces">      </span><span class="istickedoff">case mKind of</span>
+<span class="lineno"> 1092 </span><span class="spaces">        </span><span class="istickedoff">Just AkGate -&gt; do</span>
+<span class="lineno"> 1093 </span><span class="spaces">          </span><span class="istickedoff">accepted &lt;- deliverAnswer (sdAskReply deps) qid</span>
+<span class="lineno"> 1094 </span><span class="spaces">                       </span><span class="istickedoff">(AskReply ScopeRejected (approvalScopeText ScopeRejected))</span>
+<span class="lineno"> 1095 </span><span class="spaces">          </span><span class="istickedoff">when accepted $</span>
+<span class="lineno"> 1096 </span><span class="spaces">            </span><span class="istickedoff">broadcastAskResolved (sdBroker deps) <span class="nottickedoff">sid</span> <span class="nottickedoff">qid</span> <span class="nottickedoff">&quot;rejected&quot;</span></span>
+<span class="lineno"> 1097 </span><span class="spaces">          </span><span class="istickedoff">pure (Right accepted)</span>
+<span class="lineno"> 1098 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; do</span>
+<span class="lineno"> 1099 </span><span class="spaces">          </span><span class="istickedoff">cancelled &lt;- cancelAsk (sdAskReply deps) qid</span>
+<span class="lineno"> 1100 </span><span class="spaces">          </span><span class="istickedoff">when cancelled $</span>
+<span class="lineno"> 1101 </span><span class="spaces">            </span><span class="istickedoff">broadcastAskResolved (sdBroker deps) <span class="nottickedoff">sid</span> <span class="nottickedoff">qid</span> <span class="nottickedoff">&quot;cancelled&quot;</span></span>
+<span class="lineno"> 1102 </span><span class="spaces">          </span><span class="istickedoff">pure (Right cancelled)</span></span>
+
+</pre>
+</body>
+</html>

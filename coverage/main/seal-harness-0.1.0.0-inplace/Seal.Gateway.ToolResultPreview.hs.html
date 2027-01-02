@@ -1,0 +1,203 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Gateway.ToolResultPreview
+<span class="lineno">    3 </span>  ( previewText
+<span class="lineno">    4 </span>  , previewEntry
+<span class="lineno">    5 </span>  , toolResultText
+<span class="lineno">    6 </span>  , Slice (..)
+<span class="lineno">    7 </span>  , slicePart
+<span class="lineno">    8 </span>  , maxSliceBytes
+<span class="lineno">    9 </span>  , clampPreviewBytes
+<span class="lineno">   10 </span>  , PartCache
+<span class="lineno">   11 </span>  , PartKey (..)
+<span class="lineno">   12 </span>  , newPartCache
+<span class="lineno">   13 </span>  , cachedPart
+<span class="lineno">   14 </span>  ) where
+<span class="lineno">   15 </span>
+<span class="lineno">   16 </span>import Data.Aeson (Value (..), object, (.=))
+<span class="lineno">   17 </span>import Data.Aeson.Key qualified as Key
+<span class="lineno">   18 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   19 </span>import Data.Bits ((.&amp;.))
+<span class="lineno">   20 </span>import Data.IORef (IORef, atomicWriteIORef, newIORef, readIORef)
+<span class="lineno">   21 </span>import Control.Monad (join)
+<span class="lineno">   22 </span>import Data.Maybe (listToMaybe)
+<span class="lineno">   23 </span>import Data.Text (Text)
+<span class="lineno">   24 </span>import Data.Text.Array qualified as TA
+<span class="lineno">   25 </span>import Data.Text.Internal qualified as TI
+<span class="lineno">   26 </span>import Data.Text.Unsafe (dropWord8, lengthWord8, takeWord8)
+<span class="lineno">   27 </span>import Data.List (mapAccumL)
+<span class="lineno">   28 </span>import Data.Vector qualified as V
+<span class="lineno">   29 </span>
+<span class="lineno">   30 </span>maxSliceBytes :: Int
+<span class="lineno">   31 </span><span class="decl"><span class="istickedoff">maxSliceBytes = 262144</span></span>
+<span class="lineno">   32 </span>
+<span class="lineno">   33 </span>clampPreviewBytes :: Int -&gt; Maybe Int
+<span class="lineno">   34 </span><span class="decl"><span class="istickedoff">clampPreviewBytes n</span>
+<span class="lineno">   35 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">n &lt;= 0</span> = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">   36 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Just (min maxSliceBytes n)</span></span>
+<span class="lineno">   37 </span>
+<span class="lineno">   38 </span>boundary :: Text -&gt; Int -&gt; Bool
+<span class="lineno">   39 </span><span class="decl"><span class="istickedoff">boundary t@(TI.Text arr off _) i =</span>
+<span class="lineno">   40 </span><span class="spaces">  </span><span class="istickedoff">i &lt;= 0 || i &gt;= lengthWord8 t || TA.unsafeIndex arr (off + i) .&amp;. 0xC0 /= 0x80</span></span>
+<span class="lineno">   41 </span>
+<span class="lineno">   42 </span>boundaryAtOrBefore :: Text -&gt; Int -&gt; Int
+<span class="lineno">   43 </span><span class="decl"><span class="istickedoff">boundaryAtOrBefore t i</span>
+<span class="lineno">   44 </span><span class="spaces">  </span><span class="istickedoff">| boundary t i = i</span>
+<span class="lineno">   45 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = boundaryAtOrBefore t (i - 1)</span></span>
+<span class="lineno">   46 </span>
+<span class="lineno">   47 </span>previewText :: Int -&gt; Text -&gt; Text
+<span class="lineno">   48 </span><span class="decl"><span class="istickedoff">previewText limit t</span>
+<span class="lineno">   49 </span><span class="spaces">  </span><span class="istickedoff">| lengthWord8 t &lt;= limit = t</span>
+<span class="lineno">   50 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = takeWord8 (boundaryAtOrBefore t (max 0 limit)) t</span></span>
+<span class="lineno">   51 </span>
+<span class="lineno">   52 </span>data Slice = Slice
+<span class="lineno">   53 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">sliceText</span></span></span> :: !Text
+<span class="lineno">   54 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sliceOffset</span></span></span> :: !Int
+<span class="lineno">   55 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sliceNext</span></span></span> :: !(Maybe Int)
+<span class="lineno">   56 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sliceTotal</span></span></span> :: !Int
+<span class="lineno">   57 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   58 </span>
+<span class="lineno">   59 </span>slicePart :: Int -&gt; Int -&gt; Text -&gt; Either Text Slice
+<span class="lineno">   60 </span><span class="decl"><span class="istickedoff">slicePart offset limit t</span>
+<span class="lineno">   61 </span><span class="spaces">  </span><span class="istickedoff">| offset &lt; 0 || offset &gt; total = Left <span class="nottickedoff">&quot;offset is outside the result&quot;</span></span>
+<span class="lineno">   62 </span><span class="spaces">  </span><span class="istickedoff">| not (boundary t offset) = Left <span class="nottickedoff">&quot;offset is inside a character&quot;</span></span>
+<span class="lineno">   63 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Right Slice</span>
+<span class="lineno">   64 </span><span class="spaces">      </span><span class="istickedoff">{ sliceText = takeWord8 (end - offset) (dropWord8 offset t)</span>
+<span class="lineno">   65 </span><span class="spaces">      </span><span class="istickedoff">, sliceOffset = offset</span>
+<span class="lineno">   66 </span><span class="spaces">      </span><span class="istickedoff">, sliceNext = if end &gt;= total then Nothing else Just end</span>
+<span class="lineno">   67 </span><span class="spaces">      </span><span class="istickedoff">, sliceTotal = total</span>
+<span class="lineno">   68 </span><span class="spaces">      </span><span class="istickedoff">}</span>
+<span class="lineno">   69 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   70 </span><span class="spaces">    </span><span class="istickedoff">total = lengthWord8 t</span>
+<span class="lineno">   71 </span><span class="spaces">    </span><span class="istickedoff">cut = boundaryAtOrBefore t (min total (offset + max 1 limit))</span>
+<span class="lineno">   72 </span><span class="spaces">    </span><span class="istickedoff">end</span>
+<span class="lineno">   73 </span><span class="spaces">      </span><span class="istickedoff">| cut &gt; offset || offset &gt;= total = cut</span>
+<span class="lineno">   74 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = nextBoundary (offset + 1)</span>
+<span class="lineno">   75 </span><span class="spaces">    </span><span class="istickedoff">nextBoundary i</span>
+<span class="lineno">   76 </span><span class="spaces">      </span><span class="istickedoff">| boundary t i = i</span>
+<span class="lineno">   77 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = nextBoundary (i + 1)</span></span>
+<span class="lineno">   78 </span>
+<span class="lineno">   79 </span>lookupKey :: Text -&gt; KeyMap.KeyMap Value -&gt; Maybe Value
+<span class="lineno">   80 </span><span class="decl"><span class="istickedoff">lookupKey k = KeyMap.lookup (Key.fromText k)</span></span>
+<span class="lineno">   81 </span>
+<span class="lineno">   82 </span>mapToolResults :: (Int -&gt; KeyMap.KeyMap Value -&gt; Value) -&gt; Value -&gt; Value
+<span class="lineno">   83 </span><span class="decl"><span class="istickedoff">mapToolResults f = \case</span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">Object e</span>
+<span class="lineno">   85 </span><span class="spaces">    </span><span class="istickedoff">| Just (Object p) &lt;- lookupKey &quot;payload&quot; e</span>
+<span class="lineno">   86 </span><span class="spaces">    </span><span class="istickedoff">, Just (Array ms) &lt;- lookupKey &quot;messages&quot; p -&gt;</span>
+<span class="lineno">   87 </span><span class="spaces">        </span><span class="istickedoff">let ms' = V.fromList (snd (mapAccumL message 0 (V.toList ms)))</span>
+<span class="lineno">   88 </span><span class="spaces">        </span><span class="istickedoff">in Object (KeyMap.insert &quot;payload&quot; (Object (KeyMap.insert &quot;messages&quot; (Array ms') p)) e)</span>
+<span class="lineno">   89 </span><span class="spaces">  </span><span class="istickedoff">v -&gt; <span class="nottickedoff">v</span></span>
+<span class="lineno">   90 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   91 </span><span class="spaces">    </span><span class="istickedoff">message n = \case</span>
+<span class="lineno">   92 </span><span class="spaces">      </span><span class="istickedoff">Object m | Just (Array bs) &lt;- lookupKey &quot;content&quot; m -&gt;</span>
+<span class="lineno">   93 </span><span class="spaces">        </span><span class="istickedoff">let (n', bs') = mapAccumL block n (V.toList bs)</span>
+<span class="lineno">   94 </span><span class="spaces">        </span><span class="istickedoff">in (<span class="nottickedoff">n'</span>, Object (KeyMap.insert &quot;content&quot; (Array (V.fromList bs')) m))</span>
+<span class="lineno">   95 </span><span class="spaces">      </span><span class="istickedoff">other -&gt; <span class="nottickedoff">(n, other)</span></span>
+<span class="lineno">   96 </span><span class="spaces">    </span><span class="istickedoff">block n = \case</span>
+<span class="lineno">   97 </span><span class="spaces">      </span><span class="istickedoff">Object b | lookupKey &quot;type&quot; b == Just (String &quot;tool_result&quot;) -&gt; (<span class="nottickedoff">n + 1</span>, f n b)</span>
+<span class="lineno">   98 </span><span class="spaces">      </span><span class="istickedoff">other -&gt; (n, other)</span></span>
+<span class="lineno">   99 </span>
+<span class="lineno">  100 </span>resultParts :: KeyMap.KeyMap Value -&gt; [Maybe Text]
+<span class="lineno">  101 </span><span class="decl"><span class="istickedoff">resultParts b = case lookupKey &quot;content&quot; b of</span>
+<span class="lineno">  102 </span><span class="spaces">  </span><span class="istickedoff">Just (Array ps) -&gt; map partText (V.toList ps)</span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">[]</span></span>
+<span class="lineno">  104 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  105 </span><span class="spaces">    </span><span class="istickedoff">partText = \case</span>
+<span class="lineno">  106 </span><span class="spaces">      </span><span class="istickedoff">Object o</span>
+<span class="lineno">  107 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">lookupKey &quot;type&quot; o == Just (String &quot;text&quot;)</span></span>
+<span class="lineno">  108 </span><span class="spaces">        </span><span class="istickedoff">, Just (String t) &lt;- lookupKey &quot;text&quot; o -&gt; Just t</span>
+<span class="lineno">  109 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  110 </span>
+<span class="lineno">  111 </span>previewEntry :: Int -&gt; Value -&gt; Value
+<span class="lineno">  112 </span><span class="decl"><span class="istickedoff">previewEntry limit entry</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">| not (any (any long . resultParts) (toolResults entry)) = entry</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = case mapToolResults shortenResult entry of</span>
+<span class="lineno">  115 </span><span class="spaces">      </span><span class="istickedoff">Object o | KeyMap.member &quot;raw&quot; o -&gt; Object (KeyMap.insert &quot;raw&quot; (String &quot;&quot;) o)</span>
+<span class="lineno">  116 </span><span class="spaces">      </span><span class="istickedoff">other -&gt; other</span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  118 </span><span class="spaces">    </span><span class="istickedoff">entryId = case entry of</span>
+<span class="lineno">  119 </span><span class="spaces">      </span><span class="istickedoff">Object o | Just (String i) &lt;- lookupKey &quot;id&quot; o -&gt; i</span>
+<span class="lineno">  120 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">&quot;&quot;</span></span>
+<span class="lineno">  121 </span><span class="spaces">    </span><span class="istickedoff">shortenResult n b = case lookupKey &quot;content&quot; b of</span>
+<span class="lineno">  122 </span><span class="spaces">      </span><span class="istickedoff">Just (Array ps) | <span class="tickonlytrue">any long (resultParts b)</span> -&gt;</span>
+<span class="lineno">  123 </span><span class="spaces">        </span><span class="istickedoff">Object (KeyMap.insert &quot;content&quot; (Array (V.imap (shortenPart n) ps)) b)</span>
+<span class="lineno">  124 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Object b</span></span>
+<span class="lineno">  125 </span><span class="spaces">    </span><span class="istickedoff">long = maybe <span class="nottickedoff">False</span> ((&gt; limit) . lengthWord8)</span>
+<span class="lineno">  126 </span><span class="spaces">    </span><span class="istickedoff">shortenPart n i = \case</span>
+<span class="lineno">  127 </span><span class="spaces">      </span><span class="istickedoff">Object o</span>
+<span class="lineno">  128 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">lookupKey &quot;type&quot; o == Just (String &quot;text&quot;)</span></span>
+<span class="lineno">  129 </span><span class="spaces">        </span><span class="istickedoff">, Just (String t) &lt;- lookupKey &quot;text&quot; o</span>
+<span class="lineno">  130 </span><span class="spaces">        </span><span class="istickedoff">, lengthWord8 t &gt; limit -&gt; object</span>
+<span class="lineno">  131 </span><span class="spaces">            </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;text&quot; :: Text)</span>
+<span class="lineno">  132 </span><span class="spaces">            </span><span class="istickedoff">, &quot;text&quot; .= previewText limit t</span>
+<span class="lineno">  133 </span><span class="spaces">            </span><span class="istickedoff">, &quot;truncated&quot; .= True</span>
+<span class="lineno">  134 </span><span class="spaces">            </span><span class="istickedoff">, &quot;totalBytes&quot; .= lengthWord8 t</span>
+<span class="lineno">  135 </span><span class="spaces">            </span><span class="istickedoff">, &quot;ref&quot; .= object [&quot;entryId&quot; .= entryId, &quot;block&quot; .= n, &quot;part&quot; .= (i :: Int)]</span>
+<span class="lineno">  136 </span><span class="spaces">            </span><span class="istickedoff">]</span>
+<span class="lineno">  137 </span><span class="spaces">      </span><span class="istickedoff">other -&gt; other</span></span>
+<span class="lineno">  138 </span>
+<span class="lineno">  139 </span>toolResultText :: Int -&gt; Int -&gt; Value -&gt; Maybe Text
+<span class="lineno">  140 </span><span class="decl"><span class="istickedoff">toolResultText blockN partN entry</span>
+<span class="lineno">  141 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">blockN &lt; 0 || partN &lt; 0</span> = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">  143 </span><span class="spaces">      </span><span class="istickedoff">b &lt;- listToMaybe (drop blockN (toolResults entry))</span>
+<span class="lineno">  144 </span><span class="spaces">      </span><span class="istickedoff">join (listToMaybe (drop partN (resultParts b)))</span></span>
+<span class="lineno">  145 </span>
+<span class="lineno">  146 </span>toolResults :: Value -&gt; [KeyMap.KeyMap Value]
+<span class="lineno">  147 </span><span class="decl"><span class="istickedoff">toolResults = \case</span>
+<span class="lineno">  148 </span><span class="spaces">  </span><span class="istickedoff">Object e</span>
+<span class="lineno">  149 </span><span class="spaces">    </span><span class="istickedoff">| Just (Object p) &lt;- lookupKey &quot;payload&quot; e</span>
+<span class="lineno">  150 </span><span class="spaces">    </span><span class="istickedoff">, Just (Array ms) &lt;- lookupKey &quot;messages&quot; p -&gt;</span>
+<span class="lineno">  151 </span><span class="spaces">        </span><span class="istickedoff">[ b</span>
+<span class="lineno">  152 </span><span class="spaces">        </span><span class="istickedoff">| Object m &lt;- V.toList ms</span>
+<span class="lineno">  153 </span><span class="spaces">        </span><span class="istickedoff">, Just (Array bs) &lt;- [lookupKey &quot;content&quot; m]</span>
+<span class="lineno">  154 </span><span class="spaces">        </span><span class="istickedoff">, Object b &lt;- V.toList bs</span>
+<span class="lineno">  155 </span><span class="spaces">        </span><span class="istickedoff">, lookupKey &quot;type&quot; b == Just (String &quot;tool_result&quot;)</span>
+<span class="lineno">  156 </span><span class="spaces">        </span><span class="istickedoff">]</span>
+<span class="lineno">  157 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; []</span></span>
+<span class="lineno">  158 </span>
+<span class="lineno">  159 </span>data PartKey = PartKey
+<span class="lineno">  160 </span>  { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_partKey_session</span></span></span> :: !Text
+<span class="lineno">  161 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_partKey_entry</span></span></span> :: !Text
+<span class="lineno">  162 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_partKey_block</span></span></span> :: !Int
+<span class="lineno">  163 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_partKey_part</span></span></span> :: !Int
+<span class="lineno">  164 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_partKey_transcriptBytes</span></span></span> :: !Integer
+<span class="lineno">  165 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  166 </span>
+<span class="lineno">  167 </span>newtype PartCache = PartCache (IORef (Maybe (PartKey, Text)))
+<span class="lineno">  168 </span>
+<span class="lineno">  169 </span>newPartCache :: IO PartCache
+<span class="lineno">  170 </span><span class="decl"><span class="istickedoff">newPartCache = PartCache &lt;$&gt; newIORef Nothing</span></span>
+<span class="lineno">  171 </span>
+<span class="lineno">  172 </span>cachedPart :: PartCache -&gt; PartKey -&gt; IO (Maybe Text) -&gt; IO (Maybe Text)
+<span class="lineno">  173 </span><span class="decl"><span class="istickedoff">cachedPart (PartCache ref) key readPart = do</span>
+<span class="lineno">  174 </span><span class="spaces">  </span><span class="istickedoff">held &lt;- readIORef ref</span>
+<span class="lineno">  175 </span><span class="spaces">  </span><span class="istickedoff">case held of</span>
+<span class="lineno">  176 </span><span class="spaces">    </span><span class="istickedoff">Just (k, t) | k == key -&gt; pure (Just t)</span>
+<span class="lineno">  177 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; do</span>
+<span class="lineno">  178 </span><span class="spaces">      </span><span class="istickedoff">found &lt;- readPart</span>
+<span class="lineno">  179 </span><span class="spaces">      </span><span class="istickedoff">mapM_ (\t -&gt; atomicWriteIORef ref (Just (key, t))) found</span>
+<span class="lineno">  180 </span><span class="spaces">      </span><span class="istickedoff">pure found</span></span>
+
+</pre>
+</body>
+</html>

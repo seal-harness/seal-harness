@@ -1,0 +1,627 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Agent.VccRecall
+<span class="lineno">    3 </span>  ( RecallRequest (..)
+<span class="lineno">    4 </span>  , defaultRequest
+<span class="lineno">    5 </span>  , RenderedEntry (..)
+<span class="lineno">    6 </span>  , renderConversation
+<span class="lineno">    7 </span>  , runRecall
+<span class="lineno">    8 </span>  ) where
+<span class="lineno">    9 </span>
+<span class="lineno">   10 </span>import Data.Aeson (Value (..))
+<span class="lineno">   11 </span>import Data.Aeson qualified as A
+<span class="lineno">   12 </span>import Data.Aeson.Key qualified as Key
+<span class="lineno">   13 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   14 </span>import Data.ByteString.Lazy qualified as BL
+<span class="lineno">   15 </span>import Data.Char (isDigit)
+<span class="lineno">   16 </span>import Data.List qualified as List
+<span class="lineno">   17 </span>import Data.Map.Strict (Map)
+<span class="lineno">   18 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   19 </span>import Data.Set (Set)
+<span class="lineno">   20 </span>import Data.Set qualified as Set
+<span class="lineno">   21 </span>import Data.Maybe (fromMaybe, mapMaybe)
+<span class="lineno">   22 </span>import Data.Ord (comparing)
+<span class="lineno">   23 </span>import Data.Text (Text)
+<span class="lineno">   24 </span>import Data.Text qualified as T
+<span class="lineno">   25 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   26 </span>
+<span class="lineno">   27 </span>import Seal.Attachment (attachmentNote)
+<span class="lineno">   28 </span>import Seal.Core.Types (OpName (..), ToolCallId (..))
+<span class="lineno">   29 </span>import Seal.Providers.Class
+<span class="lineno">   30 </span>  ( ContentBlock (..), Message (..), Role (..), ToolResultPart (..) )
+<span class="lineno">   31 </span>
+<span class="lineno">   32 </span>data RecallRequest = RecallRequest
+<span class="lineno">   33 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_recallRequest_query</span></span></span> :: !(Maybe Text)
+<span class="lineno">   34 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_recallRequest_range</span></span></span> :: !(Maybe (Int, Int))
+<span class="lineno">   35 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_recallRequest_expand</span></span></span> :: ![Int]
+<span class="lineno">   36 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_recallRequest_page</span></span></span> :: !Int
+<span class="lineno">   37 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_recallRequest_mode</span></span></span> :: !(Maybe Text)
+<span class="lineno">   38 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   39 </span>
+<span class="lineno">   40 </span>defaultRequest :: RecallRequest
+<span class="lineno">   41 </span><span class="decl"><span class="istickedoff">defaultRequest = RecallRequest</span>
+<span class="lineno">   42 </span><span class="spaces">  </span><span class="istickedoff">{ _recallRequest_query = Nothing</span>
+<span class="lineno">   43 </span><span class="spaces">  </span><span class="istickedoff">, _recallRequest_range = Nothing</span>
+<span class="lineno">   44 </span><span class="spaces">  </span><span class="istickedoff">, _recallRequest_expand = []</span>
+<span class="lineno">   45 </span><span class="spaces">  </span><span class="istickedoff">, _recallRequest_page = 1</span>
+<span class="lineno">   46 </span><span class="spaces">  </span><span class="istickedoff">, _recallRequest_mode = Nothing</span>
+<span class="lineno">   47 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">   48 </span>
+<span class="lineno">   49 </span>data RenderedEntry = RenderedEntry
+<span class="lineno">   50 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">reIndex</span></span></span> :: !Int
+<span class="lineno">   51 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">reRole</span></span></span> :: !Text
+<span class="lineno">   52 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">reSummary</span></span></span> :: !Text
+<span class="lineno">   53 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">reFiles</span></span></span> :: ![Text]
+<span class="lineno">   54 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   55 </span>
+<span class="lineno">   56 </span>toolNamesById :: [Message] -&gt; KeyMap.KeyMap Text
+<span class="lineno">   57 </span><span class="decl"><span class="istickedoff">toolNamesById msgs =</span>
+<span class="lineno">   58 </span><span class="spaces">  </span><span class="istickedoff">KeyMap.fromList</span>
+<span class="lineno">   59 </span><span class="spaces">    </span><span class="istickedoff">[ (Key.fromText cidText, name)</span>
+<span class="lineno">   60 </span><span class="spaces">    </span><span class="istickedoff">| msg &lt;- msgs</span>
+<span class="lineno">   61 </span><span class="spaces">    </span><span class="istickedoff">, CbToolUse (ToolCallId cid) (OpName name) _ &lt;- msgContent msg</span>
+<span class="lineno">   62 </span><span class="spaces">    </span><span class="istickedoff">, let cidText = cid</span>
+<span class="lineno">   63 </span><span class="spaces">    </span><span class="istickedoff">]</span></span>
+<span class="lineno">   64 </span>
+<span class="lineno">   65 </span>renderConversation :: [Message] -&gt; [RenderedEntry]
+<span class="lineno">   66 </span><span class="decl"><span class="istickedoff">renderConversation msgs = zipWith one [0 ..] msgs</span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   68 </span><span class="spaces">    </span><span class="istickedoff">names = toolNamesById msgs</span>
+<span class="lineno">   69 </span><span class="spaces">    </span><span class="istickedoff">one idx msg = case msgRole msg of</span>
+<span class="lineno">   70 </span><span class="spaces">      </span><span class="istickedoff">User -&gt;</span>
+<span class="lineno">   71 </span><span class="spaces">        </span><span class="istickedoff">let texts = [t | CbText t &lt;- msgContent msg]</span>
+<span class="lineno">   72 </span><span class="spaces">        </span><span class="istickedoff">in if not (all (T.null . T.strip) texts)</span>
+<span class="lineno">   73 </span><span class="spaces">             </span><span class="istickedoff">then RenderedEntry idx &quot;user&quot; (clip 300 (T.intercalate <span class="nottickedoff">&quot;\n&quot;</span> texts)) []</span>
+<span class="lineno">   74 </span><span class="spaces">             </span><span class="istickedoff">else RenderedEntry idx &quot;tool_result&quot; (renderToolResults names msg) []</span>
+<span class="lineno">   75 </span><span class="spaces">      </span><span class="istickedoff">Assistant -&gt;</span>
+<span class="lineno">   76 </span><span class="spaces">        </span><span class="istickedoff">let text = T.intercalate <span class="nottickedoff">&quot;\n&quot;</span> [t | CbText t &lt;- msgContent msg]</span>
+<span class="lineno">   77 </span><span class="spaces">            </span><span class="istickedoff">calls = [c | CbToolUse _ (OpName n) input &lt;- msgContent msg, let c = toolLine n input]</span>
+<span class="lineno">   78 </span><span class="spaces">            </span><span class="istickedoff">files = concat [extractPaths input | CbToolUse _ _ input &lt;- msgContent msg]</span>
+<span class="lineno">   79 </span><span class="spaces">            </span><span class="istickedoff">summary =</span>
+<span class="lineno">   80 </span><span class="spaces">              </span><span class="istickedoff">case filter (not . T.null) (calls &lt;&gt; [text]) of</span>
+<span class="lineno">   81 </span><span class="spaces">                </span><span class="istickedoff">[] -&gt; <span class="nottickedoff">&quot;&quot;</span></span>
+<span class="lineno">   82 </span><span class="spaces">                </span><span class="istickedoff">xs -&gt; T.intercalate <span class="nottickedoff">&quot;\n&quot;</span> xs</span>
+<span class="lineno">   83 </span><span class="spaces">        </span><span class="istickedoff">in RenderedEntry idx &quot;assistant&quot; (clip 300 summary) files</span></span>
+<span class="lineno">   84 </span>
+<span class="lineno">   85 </span>renderToolResults :: KeyMap.KeyMap Text -&gt; Message -&gt; Text
+<span class="lineno">   86 </span><span class="decl"><span class="istickedoff">renderToolResults names msg =</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">T.intercalate <span class="nottickedoff">&quot;\n&quot;</span> (mapMaybe one (msgContent msg))</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   89 </span><span class="spaces">    </span><span class="istickedoff">one (CbToolResult (ToolCallId cid) parts isErr) =</span>
+<span class="lineno">   90 </span><span class="spaces">      </span><span class="istickedoff">let name = fromMaybe <span class="nottickedoff">&quot;tool&quot;</span> (KeyMap.lookup (Key.fromText cid) names)</span>
+<span class="lineno">   91 </span><span class="spaces">          </span><span class="istickedoff">body = T.intercalate <span class="nottickedoff">&quot;\n&quot;</span> [p | TrpText p &lt;- parts]</span>
+<span class="lineno">   92 </span><span class="spaces">      </span><span class="istickedoff">in Just (&quot;[&quot; &lt;&gt; name &lt;&gt; (if <span class="tickonlyfalse">isErr</span> then <span class="nottickedoff">&quot; error&quot;</span> else &quot;&quot;) &lt;&gt; &quot;] &quot; &lt;&gt; clip 200 body)</span>
+<span class="lineno">   93 </span><span class="spaces">    </span><span class="istickedoff">one _ = <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">   94 </span>
+<span class="lineno">   95 </span>toolLine :: Text -&gt; Value -&gt; Text
+<span class="lineno">   96 </span><span class="decl"><span class="istickedoff">toolLine name input =</span>
+<span class="lineno">   97 </span><span class="spaces">  </span><span class="istickedoff">name &lt;&gt; &quot;(&quot; &lt;&gt; summarizeArgs input &lt;&gt; &quot;)&quot;</span></span>
+<span class="lineno">   98 </span>
+<span class="lineno">   99 </span>summarizeArgs :: Value -&gt; Text
+<span class="lineno">  100 </span><span class="decl"><span class="istickedoff">summarizeArgs input =</span>
+<span class="lineno">  101 </span><span class="spaces">  </span><span class="istickedoff">case extractPaths input of</span>
+<span class="lineno">  102 </span><span class="spaces">    </span><span class="istickedoff">(p : rest) -&gt; &quot;path=&quot; &lt;&gt; p &lt;&gt; if <span class="tickonlytrue">null rest</span> then &quot;&quot; else <span class="nottickedoff">&quot; +&quot; &lt;&gt; tshow (length rest)</span></span>
+<span class="lineno">  103 </span><span class="spaces">    </span><span class="istickedoff">[] -&gt;</span>
+<span class="lineno">  104 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">case firstTextField [&quot;command&quot;, &quot;query&quot;, &quot;code&quot;] input of</span></span>
+<span class="lineno">  105 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">Just v -&gt; clip 300 v</span></span>
+<span class="lineno">  106 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">Nothing -&gt; case input of</span></span>
+<span class="lineno">  107 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">Object o -&gt; T.intercalate &quot;, &quot; (map Key.toText (KeyMap.keys o))</span></span>
+<span class="lineno">  108 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">_ -&gt; &quot;&quot;</span></span></span>
+<span class="lineno">  109 </span>
+<span class="lineno">  110 </span>extractPaths :: Value -&gt; [Text]
+<span class="lineno">  111 </span><span class="decl"><span class="istickedoff">extractPaths (Object o) =</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">case single of</span>
+<span class="lineno">  113 </span><span class="spaces">    </span><span class="istickedoff">(p : _) -&gt; [p]</span>
+<span class="lineno">  114 </span><span class="spaces">    </span><span class="istickedoff">[] -&gt; <span class="nottickedoff">case KeyMap.lookup &quot;paths&quot; o of</span></span>
+<span class="lineno">  115 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">Just (Array arr) -&gt; [s | String s &lt;- toList arr, not (T.null s)]</span></span>
+<span class="lineno">  116 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">_ -&gt; []</span></span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  118 </span><span class="spaces">    </span><span class="istickedoff">single =</span>
+<span class="lineno">  119 </span><span class="spaces">      </span><span class="istickedoff">[ s</span>
+<span class="lineno">  120 </span><span class="spaces">      </span><span class="istickedoff">| k &lt;- [&quot;path&quot;, <span class="nottickedoff">&quot;file_path&quot;</span>, <span class="nottickedoff">&quot;filePath&quot;</span>, <span class="nottickedoff">&quot;file&quot;</span>]</span>
+<span class="lineno">  121 </span><span class="spaces">      </span><span class="istickedoff">, Just (String s) &lt;- [KeyMap.lookup (Key.fromText k) o]</span>
+<span class="lineno">  122 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  123 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">toList = foldr (:) []</span></span>
+<span class="lineno">  124 </span><span class="spaces"></span><span class="istickedoff">extractPaths _ = <span class="nottickedoff">[]</span></span></span>
+<span class="lineno">  125 </span>
+<span class="lineno">  126 </span>firstTextField :: [Text] -&gt; Value -&gt; Maybe Text
+<span class="lineno">  127 </span><span class="decl"><span class="nottickedoff">firstTextField keys input = case [s | k &lt;- keys, Just s &lt;- [stringField k input]] of</span>
+<span class="lineno">  128 </span><span class="spaces">  </span><span class="nottickedoff">(s : _) -&gt; Just s</span>
+<span class="lineno">  129 </span><span class="spaces">  </span><span class="nottickedoff">[] -&gt; Nothing</span></span>
+<span class="lineno">  130 </span>
+<span class="lineno">  131 </span>stringField :: Text -&gt; Value -&gt; Maybe Text
+<span class="lineno">  132 </span><span class="decl"><span class="istickedoff">stringField key (Object o) = case KeyMap.lookup (Key.fromText key) o of</span>
+<span class="lineno">  133 </span><span class="spaces">  </span><span class="istickedoff">Just (String s) -&gt; Just s</span>
+<span class="lineno">  134 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  135 </span><span class="spaces"></span><span class="istickedoff">stringField _ _ = <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  136 </span>
+<span class="lineno">  137 </span>runRecall :: [Message] -&gt; RecallRequest -&gt; Text
+<span class="lineno">  138 </span><span class="decl"><span class="istickedoff">runRecall msgs request =</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">capOutput $</span>
+<span class="lineno">  140 </span><span class="spaces">    </span><span class="istickedoff">case drillTarget query of</span>
+<span class="lineno">  141 </span><span class="spaces">      </span><span class="istickedoff">Just target -&gt; runDrill msgs target</span>
+<span class="lineno">  142 </span><span class="spaces">      </span><span class="istickedoff">Nothing</span>
+<span class="lineno">  143 </span><span class="spaces">        </span><span class="istickedoff">| normalizeMode (_recallRequest_mode request) == &quot;touched&quot; -&gt;</span>
+<span class="lineno">  144 </span><span class="spaces">            </span><span class="istickedoff">runTouched msgs page</span>
+<span class="lineno">  145 </span><span class="spaces">        </span><span class="istickedoff">| not (null (_recallRequest_expand request)) -&gt;</span>
+<span class="lineno">  146 </span><span class="spaces">            </span><span class="istickedoff">runExpand msgs (_recallRequest_expand request)</span>
+<span class="lineno">  147 </span><span class="spaces">        </span><span class="istickedoff">| Just (lo, hi) &lt;- _recallRequest_range request -&gt;</span>
+<span class="lineno">  148 </span><span class="spaces">            </span><span class="istickedoff">runRange entries (lo, hi) page</span>
+<span class="lineno">  149 </span><span class="spaces">        </span><span class="istickedoff">| Just q &lt;- query, <span class="tickonlytrue">not (T.null (T.strip q))</span> -&gt;</span>
+<span class="lineno">  150 </span><span class="spaces">            </span><span class="istickedoff">runSearch msgs entries (T.strip q) page</span>
+<span class="lineno">  151 </span><span class="spaces">        </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> -&gt;</span>
+<span class="lineno">  152 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">formatEntries &quot;Session history&quot; (takeEndList 25 entries)</span></span>
+<span class="lineno">  153 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  154 </span><span class="spaces">    </span><span class="istickedoff">entries = renderConversation msgs</span>
+<span class="lineno">  155 </span><span class="spaces">    </span><span class="istickedoff">query = _recallRequest_query request</span>
+<span class="lineno">  156 </span><span class="spaces">    </span><span class="istickedoff">page = max 1 (_recallRequest_page request)</span>
+<span class="lineno">  157 </span><span class="spaces">    </span><span class="istickedoff">normalizeMode Nothing = &quot;hybrid&quot;</span>
+<span class="lineno">  158 </span><span class="spaces">    </span><span class="istickedoff">normalizeMode (Just m) = T.toLower m</span></span>
+<span class="lineno">  159 </span>
+<span class="lineno">  160 </span>runRange :: [RenderedEntry] -&gt; (Int, Int) -&gt; Int -&gt; Text
+<span class="lineno">  161 </span><span class="decl"><span class="istickedoff">runRange entries (lo, hi) page</span>
+<span class="lineno">  162 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">lo &lt; 0 || lo &gt; hi</span> =</span>
+<span class="lineno">  163 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">&quot;Invalid range: use range:[from, to] with two #N indices, from &lt;= to.&quot;</span></span>
+<span class="lineno">  164 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  165 </span><span class="spaces">      </span><span class="istickedoff">case [e | e &lt;- entries, <span class="tickonlytrue">reIndex e &gt;= lo</span>, reIndex e &lt;= hi] of</span>
+<span class="lineno">  166 </span><span class="spaces">        </span><span class="istickedoff">[] -&gt; <span class="nottickedoff">&quot;No messages #&quot; &lt;&gt; tshow lo &lt;&gt; &quot;..#&quot; &lt;&gt; tshow hi &lt;&gt; &quot; in session history.&quot;</span></span>
+<span class="lineno">  167 </span><span class="spaces">        </span><span class="istickedoff">hits -&gt;</span>
+<span class="lineno">  168 </span><span class="spaces">          </span><span class="istickedoff">let totalPages = pagesFor 20 (length hits)</span>
+<span class="lineno">  169 </span><span class="spaces">              </span><span class="istickedoff">pageHits = pageSlice 20 page hits</span>
+<span class="lineno">  170 </span><span class="spaces">              </span><span class="istickedoff">header =</span>
+<span class="lineno">  171 </span><span class="spaces">                </span><span class="istickedoff">(if totalPages &gt; 1</span>
+<span class="lineno">  172 </span><span class="spaces">                   </span><span class="istickedoff">then &quot;Range #&quot; &lt;&gt; tshow lo &lt;&gt; &quot;..#&quot; &lt;&gt; tshow hi</span>
+<span class="lineno">  173 </span><span class="spaces">                     </span><span class="istickedoff">&lt;&gt; &quot;, page &quot; &lt;&gt; tshow page &lt;&gt; &quot;/&quot; &lt;&gt; tshow totalPages</span>
+<span class="lineno">  174 </span><span class="spaces">                   </span><span class="istickedoff">else &quot;Range #&quot; &lt;&gt; tshow lo &lt;&gt; &quot;..#&quot; &lt;&gt; tshow hi)</span>
+<span class="lineno">  175 </span><span class="spaces">                  </span><span class="istickedoff">&lt;&gt; &quot; (&quot; &lt;&gt; tshow (length hits) &lt;&gt; &quot; messages)&quot;</span>
+<span class="lineno">  176 </span><span class="spaces">              </span><span class="istickedoff">footer =</span>
+<span class="lineno">  177 </span><span class="spaces">                </span><span class="istickedoff">if page &lt; totalPages</span>
+<span class="lineno">  178 </span><span class="spaces">                  </span><span class="istickedoff">then &quot;\n--- Use page:&quot; &lt;&gt; tshow (page + 1) &lt;&gt; &quot; for more results ---&quot;</span>
+<span class="lineno">  179 </span><span class="spaces">                  </span><span class="istickedoff">else &quot;&quot;</span>
+<span class="lineno">  180 </span><span class="spaces">          </span><span class="istickedoff">in if <span class="tickonlyfalse">page &gt; totalPages</span></span>
+<span class="lineno">  181 </span><span class="spaces">               </span><span class="istickedoff">then <span class="nottickedoff">&quot;Page &quot; &lt;&gt; tshow page &lt;&gt; &quot; is outside the available range 1-&quot;</span></span>
+<span class="lineno">  182 </span><span class="spaces">                 </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; tshow totalPages &lt;&gt; &quot;.&quot;</span></span>
+<span class="lineno">  183 </span><span class="spaces">               </span><span class="istickedoff">else formatEntries header pageHits &lt;&gt; footer</span></span>
+<span class="lineno">  184 </span>
+<span class="lineno">  185 </span>runExpand :: [Message] -&gt; [Int] -&gt; Text
+<span class="lineno">  186 </span><span class="decl"><span class="istickedoff">runExpand msgs indices =</span>
+<span class="lineno">  187 </span><span class="spaces">  </span><span class="istickedoff">let entryMap = zip [0 ..] msgs</span>
+<span class="lineno">  188 </span><span class="spaces">      </span><span class="istickedoff">found = [(i, lookup i entryMap) | i &lt;- indices]</span>
+<span class="lineno">  189 </span><span class="spaces">      </span><span class="istickedoff">invalid = [<span class="nottickedoff">tshow i</span> | (i, Nothing) &lt;- found]</span>
+<span class="lineno">  190 </span><span class="spaces">  </span><span class="istickedoff">in if <span class="tickonlyfalse">not (null invalid)</span></span>
+<span class="lineno">  191 </span><span class="spaces">       </span><span class="istickedoff">then <span class="nottickedoff">&quot;Cannot expand indices outside session history: &quot; &lt;&gt; T.intercalate &quot;, &quot; invalid</span></span>
+<span class="lineno">  192 </span><span class="spaces">       </span><span class="istickedoff">else</span>
+<span class="lineno">  193 </span><span class="spaces">         </span><span class="istickedoff">let blocks = [ formatExpanded i msg | (i, Just msg) &lt;- found ]</span>
+<span class="lineno">  194 </span><span class="spaces">         </span><span class="istickedoff">in &quot;Expanded &quot; &lt;&gt; T.intercalate <span class="nottickedoff">&quot;, &quot;</span> (map (\i -&gt; &quot;#&quot; &lt;&gt; tshow i) indices)</span>
+<span class="lineno">  195 </span><span class="spaces">              </span><span class="istickedoff">&lt;&gt; &quot;\n\n&quot; &lt;&gt; T.intercalate <span class="nottickedoff">&quot;\n\n&quot;</span> blocks</span></span>
+<span class="lineno">  196 </span>
+<span class="lineno">  197 </span>formatExpanded :: Int -&gt; Message -&gt; Text
+<span class="lineno">  198 </span><span class="decl"><span class="istickedoff">formatExpanded idx msg =</span>
+<span class="lineno">  199 </span><span class="spaces">  </span><span class="istickedoff">&quot;#&quot; &lt;&gt; tshow idx &lt;&gt; &quot; [&quot; &lt;&gt; roleText (msgRole msg) &lt;&gt; &quot;] &quot; &lt;&gt; body</span>
+<span class="lineno">  200 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  201 </span><span class="spaces">    </span><span class="istickedoff">body =</span>
+<span class="lineno">  202 </span><span class="spaces">      </span><span class="istickedoff">case msgContent msg of</span>
+<span class="lineno">  203 </span><span class="spaces">        </span><span class="istickedoff">[] -&gt; <span class="nottickedoff">&quot;(empty)&quot;</span></span>
+<span class="lineno">  204 </span><span class="spaces">        </span><span class="istickedoff">blocks -&gt; T.intercalate <span class="nottickedoff">&quot;\n&quot;</span> (map blockText blocks)</span>
+<span class="lineno">  205 </span><span class="spaces">    </span><span class="istickedoff">roleText User = &quot;user&quot;</span>
+<span class="lineno">  206 </span><span class="spaces">    </span><span class="istickedoff">roleText Assistant = <span class="nottickedoff">&quot;assistant&quot;</span></span>
+<span class="lineno">  207 </span><span class="spaces">    </span><span class="istickedoff">blockText (CbText t) = t</span>
+<span class="lineno">  208 </span><span class="spaces">    </span><span class="istickedoff">blockText (CbThinking t) = <span class="nottickedoff">&quot;[thinking]\n&quot; &lt;&gt; t</span></span>
+<span class="lineno">  209 </span><span class="spaces">    </span><span class="istickedoff">blockText (CbToolUse (ToolCallId cid) (OpName n) input) =</span>
+<span class="lineno">  210 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">&quot;* &quot; &lt;&gt; n &lt;&gt; &quot; (&quot; &lt;&gt; cid &lt;&gt; &quot;)\n&quot; &lt;&gt; renderValue input</span></span>
+<span class="lineno">  211 </span><span class="spaces">    </span><span class="istickedoff">blockText (CbToolResult (ToolCallId cid) parts isErr) =</span>
+<span class="lineno">  212 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">&quot;[tool_result &quot; &lt;&gt; cid &lt;&gt; (if isErr then &quot; error&quot; else &quot;&quot;) &lt;&gt; &quot;]\n&quot;</span></span>
+<span class="lineno">  213 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; T.intercalate &quot;\n&quot; [p | TrpText p &lt;- parts]</span></span>
+<span class="lineno">  214 </span><span class="spaces">    </span><span class="istickedoff">blockText (CbAttachment ref _) = <span class="nottickedoff">&quot;[attachment] &quot; &lt;&gt; attachmentNote ref</span></span></span>
+<span class="lineno">  215 </span>
+<span class="lineno">  216 </span>renderValue :: Value -&gt; Text
+<span class="lineno">  217 </span><span class="decl"><span class="nottickedoff">renderValue = TE.decodeUtf8 . BL.toStrict . A.encode</span></span>
+<span class="lineno">  218 </span>
+<span class="lineno">  219 </span>runSearch :: [Message] -&gt; [RenderedEntry] -&gt; Text -&gt; Int -&gt; Text
+<span class="lineno">  220 </span><span class="decl"><span class="istickedoff">runSearch msgs entries query page =</span>
+<span class="lineno">  221 </span><span class="spaces">  </span><span class="istickedoff">let (hits, totalBeforeCap) = searchEntries msgs entries query</span>
+<span class="lineno">  222 </span><span class="spaces">      </span><span class="istickedoff">totalPages = pagesFor 5 (length hits)</span>
+<span class="lineno">  223 </span><span class="spaces">      </span><span class="istickedoff">pageHits = pageSlice 5 page hits</span>
+<span class="lineno">  224 </span><span class="spaces">      </span><span class="istickedoff">truncNote =</span>
+<span class="lineno">  225 </span><span class="spaces">        </span><span class="istickedoff">if <span class="tickonlyfalse">totalBeforeCap &gt; length hits</span></span>
+<span class="lineno">  226 </span><span class="spaces">          </span><span class="istickedoff">then <span class="nottickedoff">&quot; — showing &quot; &lt;&gt; tshow (length hits) &lt;&gt; &quot; of &quot; &lt;&gt; tshow totalBeforeCap</span></span>
+<span class="lineno">  227 </span><span class="spaces">                 </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; matches, refine your query for more precise results&quot;</span></span>
+<span class="lineno">  228 </span><span class="spaces">          </span><span class="istickedoff">else &quot;&quot;</span>
+<span class="lineno">  229 </span><span class="spaces">  </span><span class="istickedoff">in if <span class="tickonlyfalse">null hits</span></span>
+<span class="lineno">  230 </span><span class="spaces">       </span><span class="istickedoff">then <span class="nottickedoff">&quot;No matches for \&quot;&quot; &lt;&gt; query &lt;&gt; &quot;\&quot; in session history.&quot;</span></span>
+<span class="lineno">  231 </span><span class="spaces">       </span><span class="istickedoff">else if <span class="tickonlyfalse">page &gt; totalPages</span></span>
+<span class="lineno">  232 </span><span class="spaces">         </span><span class="istickedoff">then <span class="nottickedoff">&quot;Page &quot; &lt;&gt; tshow page &lt;&gt; &quot; is outside the available range 1-&quot;</span></span>
+<span class="lineno">  233 </span><span class="spaces">           </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; tshow totalPages &lt;&gt; &quot; (&quot; &lt;&gt; tshow (length hits) &lt;&gt; &quot; matches&quot; &lt;&gt; truncNote</span></span>
+<span class="lineno">  234 </span><span class="spaces">           </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;). Use a page between 1 and &quot; &lt;&gt; tshow totalPages &lt;&gt; &quot;.&quot;</span></span>
+<span class="lineno">  235 </span><span class="spaces">         </span><span class="istickedoff">else</span>
+<span class="lineno">  236 </span><span class="spaces">           </span><span class="istickedoff">let header =</span>
+<span class="lineno">  237 </span><span class="spaces">                 </span><span class="istickedoff">(if <span class="tickonlyfalse">totalPages &gt; 1</span></span>
+<span class="lineno">  238 </span><span class="spaces">                    </span><span class="istickedoff">then <span class="nottickedoff">&quot;Page &quot; &lt;&gt; tshow page &lt;&gt; &quot;/&quot; &lt;&gt; tshow totalPages</span></span>
+<span class="lineno">  239 </span><span class="spaces">                      </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; (&quot; &lt;&gt; tshow (length hits) &lt;&gt; &quot; total matches&quot; &lt;&gt; truncNote &lt;&gt; &quot;)&quot;</span></span>
+<span class="lineno">  240 </span><span class="spaces">                    </span><span class="istickedoff">else tshow (length hits) &lt;&gt; &quot; matches&quot; &lt;&gt; truncNote)</span>
+<span class="lineno">  241 </span><span class="spaces">               </span><span class="istickedoff">footer =</span>
+<span class="lineno">  242 </span><span class="spaces">                 </span><span class="istickedoff">if <span class="tickonlyfalse">page &lt; totalPages</span></span>
+<span class="lineno">  243 </span><span class="spaces">                   </span><span class="istickedoff">then <span class="nottickedoff">&quot;\n--- Use page:&quot; &lt;&gt; tshow (page + 1) &lt;&gt; &quot; for more results ---&quot;</span></span>
+<span class="lineno">  244 </span><span class="spaces">                   </span><span class="istickedoff">else &quot;&quot;</span>
+<span class="lineno">  245 </span><span class="spaces">           </span><span class="istickedoff">in formatSearchHits header query pageHits &lt;&gt; footer</span></span>
+<span class="lineno">  246 </span>
+<span class="lineno">  247 </span>data SearchHit = SearchHit
+<span class="lineno">  248 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_searchHit_entry</span></span></span> :: !RenderedEntry
+<span class="lineno">  249 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_searchHit_snippet</span></span></span> :: Maybe Text
+<span class="lineno">  250 </span>  }
+<span class="lineno">  251 </span>
+<span class="lineno">  252 </span>searchEntries :: [Message] -&gt; [RenderedEntry] -&gt; Text -&gt; ([SearchHit], Int)
+<span class="lineno">  253 </span><span class="decl"><span class="istickedoff">searchEntries msgs entries query =</span>
+<span class="lineno">  254 </span><span class="spaces">  </span><span class="istickedoff">let terms = effectiveTerms query</span>
+<span class="lineno">  255 </span><span class="spaces">      </span><span class="istickedoff">recapIds = Set.fromList (recallCallIds msgs)</span>
+<span class="lineno">  256 </span><span class="spaces">      </span><span class="istickedoff">docs = [searchableText recapIds msg e | (e, msg) &lt;- zip entries msgs]</span>
+<span class="lineno">  257 </span><span class="spaces">      </span><span class="istickedoff">n = length docs</span>
+<span class="lineno">  258 </span><span class="spaces">      </span><span class="istickedoff">docLens = map wordCount docs</span>
+<span class="lineno">  259 </span><span class="spaces">      </span><span class="istickedoff">avgDl = if <span class="tickonlyfalse">n == 0</span> then <span class="nottickedoff">1</span> else fromIntegral (sum docLens) / fromIntegral n</span>
+<span class="lineno">  260 </span><span class="spaces">      </span><span class="istickedoff">df = countDocs containedIn terms docs</span>
+<span class="lineno">  261 </span><span class="spaces">      </span><span class="istickedoff">scored =</span>
+<span class="lineno">  262 </span><span class="spaces">        </span><span class="istickedoff">[ (bm25 terms df n avgDl doc docLen, SearchHit e (snippet doc terms))</span>
+<span class="lineno">  263 </span><span class="spaces">        </span><span class="istickedoff">| (e, doc, docLen) &lt;- zip3 entries docs docLens</span>
+<span class="lineno">  264 </span><span class="spaces">        </span><span class="istickedoff">, any (`containedIn` doc) terms</span>
+<span class="lineno">  265 </span><span class="spaces">        </span><span class="istickedoff">]</span>
+<span class="lineno">  266 </span><span class="spaces">      </span><span class="istickedoff">sorted = List.sortBy (comparing (\(s, h) -&gt; (negate s, <span class="nottickedoff">reIndex (_searchHit_entry h)</span>))) scored</span>
+<span class="lineno">  267 </span><span class="spaces">      </span><span class="istickedoff">floorApplied =</span>
+<span class="lineno">  268 </span><span class="spaces">        </span><span class="istickedoff">if length (distinctTerms terms) &gt;= 2</span>
+<span class="lineno">  269 </span><span class="spaces">          </span><span class="istickedoff">then case sorted of</span>
+<span class="lineno">  270 </span><span class="spaces">            </span><span class="istickedoff">((topScore, _) : _) -&gt; filter (\(s, _) -&gt; s &gt;= topScore * 0.2) sorted</span>
+<span class="lineno">  271 </span><span class="spaces">            </span><span class="istickedoff">[] -&gt; <span class="nottickedoff">sorted</span></span>
+<span class="lineno">  272 </span><span class="spaces">          </span><span class="istickedoff">else sorted</span>
+<span class="lineno">  273 </span><span class="spaces">      </span><span class="istickedoff">capped = take 50 floorApplied</span>
+<span class="lineno">  274 </span><span class="spaces">      </span><span class="istickedoff">total = length floorApplied</span>
+<span class="lineno">  275 </span><span class="spaces">  </span><span class="istickedoff">in (map snd capped, total)</span></span>
+<span class="lineno">  276 </span>
+<span class="lineno">  277 </span>effectiveTerms :: Text -&gt; [Text]
+<span class="lineno">  278 </span><span class="decl"><span class="istickedoff">effectiveTerms q =</span>
+<span class="lineno">  279 </span><span class="spaces">  </span><span class="istickedoff">let raw = T.words q</span>
+<span class="lineno">  280 </span><span class="spaces">      </span><span class="istickedoff">filtered = [t | t &lt;- raw, <span class="tickonlytrue">T.toLower t `notElem` stopwords</span>, <span class="tickonlytrue">T.length t &gt; 1</span>]</span>
+<span class="lineno">  281 </span><span class="spaces">  </span><span class="istickedoff">in if <span class="tickonlyfalse">null filtered</span> then <span class="nottickedoff">raw</span> else filtered</span></span>
+<span class="lineno">  282 </span>
+<span class="lineno">  283 </span>distinctTerms :: [Text] -&gt; [Text]
+<span class="lineno">  284 </span><span class="decl"><span class="istickedoff">distinctTerms = foldl' (\acc t -&gt; if <span class="tickonlyfalse">T.toLower t `elem` map T.toLower acc</span> then <span class="nottickedoff">acc</span> else acc &lt;&gt; [t]) []</span></span>
+<span class="lineno">  285 </span>
+<span class="lineno">  286 </span>stopwords :: [Text]
+<span class="lineno">  287 </span><span class="decl"><span class="istickedoff">stopwords =</span>
+<span class="lineno">  288 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;the&quot;, &quot;a&quot;, &quot;an&quot;, &quot;is&quot;, &quot;are&quot;, &quot;was&quot;, &quot;were&quot;, &quot;be&quot;, &quot;been&quot;, &quot;being&quot;</span>
+<span class="lineno">  289 </span><span class="spaces">  </span><span class="istickedoff">, &quot;have&quot;, &quot;has&quot;, &quot;had&quot;, &quot;do&quot;, &quot;does&quot;, &quot;did&quot;, &quot;will&quot;, &quot;would&quot;, &quot;could&quot;</span>
+<span class="lineno">  290 </span><span class="spaces">  </span><span class="istickedoff">, &quot;should&quot;, &quot;may&quot;, &quot;might&quot;, &quot;can&quot;, &quot;shall&quot;, &quot;of&quot;, &quot;in&quot;, &quot;to&quot;, &quot;for&quot;</span>
+<span class="lineno">  291 </span><span class="spaces">  </span><span class="istickedoff">, &quot;with&quot;, &quot;on&quot;, &quot;at&quot;, &quot;from&quot;, &quot;by&quot;, &quot;as&quot;, &quot;into&quot;, &quot;through&quot;, &quot;during&quot;</span>
+<span class="lineno">  292 </span><span class="spaces">  </span><span class="istickedoff">, &quot;before&quot;, &quot;after&quot;, &quot;above&quot;, &quot;below&quot;, &quot;between&quot;, &quot;out&quot;, &quot;off&quot;, &quot;over&quot;</span>
+<span class="lineno">  293 </span><span class="spaces">  </span><span class="istickedoff">, &quot;under&quot;, &quot;again&quot;, &quot;further&quot;, &quot;then&quot;, &quot;once&quot;, &quot;here&quot;, &quot;there&quot;, &quot;when&quot;</span>
+<span class="lineno">  294 </span><span class="spaces">  </span><span class="istickedoff">, &quot;where&quot;, &quot;why&quot;, &quot;how&quot;, &quot;all&quot;, &quot;both&quot;, &quot;each&quot;, &quot;few&quot;, &quot;more&quot;, &quot;most&quot;</span>
+<span class="lineno">  295 </span><span class="spaces">  </span><span class="istickedoff">, &quot;other&quot;, &quot;some&quot;, &quot;such&quot;, &quot;no&quot;, &quot;nor&quot;, &quot;not&quot;, &quot;only&quot;, &quot;own&quot;, &quot;same&quot;</span>
+<span class="lineno">  296 </span><span class="spaces">  </span><span class="istickedoff">, &quot;so&quot;, &quot;than&quot;, &quot;too&quot;, &quot;very&quot;, &quot;just&quot;, &quot;about&quot;, &quot;it&quot;, &quot;its&quot;, &quot;that&quot;</span>
+<span class="lineno">  297 </span><span class="spaces">  </span><span class="istickedoff">, &quot;this&quot;, &quot;what&quot;, &quot;which&quot;, &quot;who&quot;, &quot;whom&quot;, &quot;these&quot;, &quot;those&quot;</span>
+<span class="lineno">  298 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  299 </span>
+<span class="lineno">  300 </span>containedIn :: Text -&gt; Text -&gt; Bool
+<span class="lineno">  301 </span><span class="decl"><span class="istickedoff">containedIn term doc = T.toLower term `T.isInfixOf` T.toLower doc</span></span>
+<span class="lineno">  302 </span>
+<span class="lineno">  303 </span>countDocs :: (Text -&gt; Text -&gt; Bool) -&gt; [Text] -&gt; [Text] -&gt; Map Text Int
+<span class="lineno">  304 </span><span class="decl"><span class="istickedoff">countDocs contains terms = foldl' (one terms) Map.empty</span>
+<span class="lineno">  305 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  306 </span><span class="spaces">    </span><span class="istickedoff">one ts acc doc =</span>
+<span class="lineno">  307 </span><span class="spaces">      </span><span class="istickedoff">foldl' (\a t -&gt; if contains t doc then Map.insertWith (+) (T.toLower t) 1 a else a) acc ts</span></span>
+<span class="lineno">  308 </span>
+<span class="lineno">  309 </span>bm25 :: [Text] -&gt; Map Text Int -&gt; Int -&gt; Double -&gt; Text -&gt; Int -&gt; Double
+<span class="lineno">  310 </span><span class="decl"><span class="istickedoff">bm25 terms df n avgDl doc docLen =</span>
+<span class="lineno">  311 </span><span class="spaces">  </span><span class="istickedoff">sum [ score t | t &lt;- terms, <span class="tickonlytrue">tfOf t &gt; 0</span> ]</span>
+<span class="lineno">  312 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  313 </span><span class="spaces">    </span><span class="istickedoff">lower = T.toLower doc</span>
+<span class="lineno">  314 </span><span class="spaces">    </span><span class="istickedoff">tfOf t = T.count (T.toLower t) lower</span>
+<span class="lineno">  315 </span><span class="spaces">    </span><span class="istickedoff">dfOf t = Map.findWithDefault <span class="nottickedoff">0</span> (T.toLower t) df</span>
+<span class="lineno">  316 </span><span class="spaces">    </span><span class="istickedoff">score t =</span>
+<span class="lineno">  317 </span><span class="spaces">      </span><span class="istickedoff">let tf = tfOf t</span>
+<span class="lineno">  318 </span><span class="spaces">          </span><span class="istickedoff">d = fromIntegral (dfOf t)</span>
+<span class="lineno">  319 </span><span class="spaces">          </span><span class="istickedoff">idf = log ((fromIntegral n - d + 0.5) / (d + 0.5) + 1)</span>
+<span class="lineno">  320 </span><span class="spaces">          </span><span class="istickedoff">tfNorm =</span>
+<span class="lineno">  321 </span><span class="spaces">            </span><span class="istickedoff">(fromIntegral tf * 2.2)</span>
+<span class="lineno">  322 </span><span class="spaces">              </span><span class="istickedoff">/ (fromIntegral tf + 1.2 * (1 - 0.75 + 0.75 * fromIntegral docLen / max 1 avgDl))</span>
+<span class="lineno">  323 </span><span class="spaces">      </span><span class="istickedoff">in idf * tfNorm</span></span>
+<span class="lineno">  324 </span>
+<span class="lineno">  325 </span>wordCount :: Text -&gt; Int
+<span class="lineno">  326 </span><span class="decl"><span class="istickedoff">wordCount = length . T.words</span></span>
+<span class="lineno">  327 </span>
+<span class="lineno">  328 </span>snippet :: Text -&gt; [Text] -&gt; Maybe Text
+<span class="lineno">  329 </span><span class="decl"><span class="istickedoff">snippet doc terms =</span>
+<span class="lineno">  330 </span><span class="spaces">  </span><span class="istickedoff">let lowerDoc = T.toLower doc</span>
+<span class="lineno">  331 </span><span class="spaces">      </span><span class="istickedoff">offsets =</span>
+<span class="lineno">  332 </span><span class="spaces">        </span><span class="istickedoff">[ T.length before</span>
+<span class="lineno">  333 </span><span class="spaces">        </span><span class="istickedoff">| t &lt;- terms</span>
+<span class="lineno">  334 </span><span class="spaces">        </span><span class="istickedoff">, <span class="tickonlytrue">not (T.null (T.toLower t))</span></span>
+<span class="lineno">  335 </span><span class="spaces">        </span><span class="istickedoff">, let (before, after) = T.breakOn (T.toLower t) lowerDoc</span>
+<span class="lineno">  336 </span><span class="spaces">        </span><span class="istickedoff">, <span class="tickonlytrue">not (T.null after)</span></span>
+<span class="lineno">  337 </span><span class="spaces">        </span><span class="istickedoff">]</span>
+<span class="lineno">  338 </span><span class="spaces">  </span><span class="istickedoff">in case offsets of</span>
+<span class="lineno">  339 </span><span class="spaces">       </span><span class="istickedoff">[] -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  340 </span><span class="spaces">       </span><span class="istickedoff">_ -&gt;</span>
+<span class="lineno">  341 </span><span class="spaces">         </span><span class="istickedoff">let i = minimum offsets</span>
+<span class="lineno">  342 </span><span class="spaces">             </span><span class="istickedoff">start = max 0 (i - 60)</span>
+<span class="lineno">  343 </span><span class="spaces">             </span><span class="istickedoff">end = min (T.length doc) (i + 120)</span>
+<span class="lineno">  344 </span><span class="spaces">         </span><span class="istickedoff">in Just ((if <span class="tickonlyfalse">start &gt; 0</span> then <span class="nottickedoff">&quot;...&quot;</span> else &quot;&quot;)</span>
+<span class="lineno">  345 </span><span class="spaces">             </span><span class="istickedoff">&lt;&gt; T.take (end - start) (T.drop start doc)</span>
+<span class="lineno">  346 </span><span class="spaces">             </span><span class="istickedoff">&lt;&gt; (if <span class="tickonlyfalse">end &lt; T.length doc</span> then <span class="nottickedoff">&quot;...&quot;</span> else &quot;&quot;))</span></span>
+<span class="lineno">  347 </span>
+<span class="lineno">  348 </span>searchableText :: Set ToolCallId -&gt; Message -&gt; RenderedEntry -&gt; Text
+<span class="lineno">  349 </span><span class="decl"><span class="istickedoff">searchableText recapIds msg entry =</span>
+<span class="lineno">  350 </span><span class="spaces">  </span><span class="istickedoff">let blocks = msgContent msg</span>
+<span class="lineno">  351 </span><span class="spaces">      </span><span class="istickedoff">textParts =</span>
+<span class="lineno">  352 </span><span class="spaces">        </span><span class="istickedoff">[ t | CbText t &lt;- blocks ]</span>
+<span class="lineno">  353 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; [ <span class="nottickedoff">t</span> | CbThinking t &lt;- blocks ]</span>
+<span class="lineno">  354 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; [ unwordsText parts | CbToolResult cid parts _ &lt;- blocks, <span class="tickonlytrue">cid `notElem` recapIds</span> ]</span>
+<span class="lineno">  355 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; [ argsText input | CbToolUse _ (OpName name) input &lt;- blocks, <span class="tickonlytrue">name /= &quot;VCC_RECALL&quot;</span> ]</span>
+<span class="lineno">  356 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; [ <span class="nottickedoff">&quot;[attachment] &quot; &lt;&gt; attachmentNote ref</span> | CbAttachment ref _ &lt;- blocks ]</span>
+<span class="lineno">  357 </span><span class="spaces">      </span><span class="istickedoff">body = T.intercalate <span class="nottickedoff">&quot;\n&quot;</span> textParts</span>
+<span class="lineno">  358 </span><span class="spaces">      </span><span class="istickedoff">full = if <span class="tickonlyfalse">T.null body</span> then <span class="nottickedoff">reSummary entry</span> else body</span>
+<span class="lineno">  359 </span><span class="spaces">  </span><span class="istickedoff">in reRole entry &lt;&gt; &quot; &quot; &lt;&gt; full &lt;&gt; &quot; &quot; &lt;&gt; T.unwords (reFiles entry)</span>
+<span class="lineno">  360 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  361 </span><span class="spaces">    </span><span class="istickedoff">unwordsText parts = T.intercalate <span class="nottickedoff">&quot;\n&quot;</span> [p | TrpText p &lt;- parts]</span></span>
+<span class="lineno">  362 </span>
+<span class="lineno">  363 </span>recallCallIds :: [Message] -&gt; [ToolCallId]
+<span class="lineno">  364 </span><span class="decl"><span class="istickedoff">recallCallIds msgs =</span>
+<span class="lineno">  365 </span><span class="spaces">  </span><span class="istickedoff">[ <span class="nottickedoff">cid</span></span>
+<span class="lineno">  366 </span><span class="spaces">  </span><span class="istickedoff">| msg &lt;- msgs</span>
+<span class="lineno">  367 </span><span class="spaces">  </span><span class="istickedoff">, CbToolUse cid (OpName &quot;VCC_RECALL&quot;) _ &lt;- msgContent msg</span>
+<span class="lineno">  368 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  369 </span>
+<span class="lineno">  370 </span>argsText :: Value -&gt; Text
+<span class="lineno">  371 </span><span class="decl"><span class="istickedoff">argsText = go</span>
+<span class="lineno">  372 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  373 </span><span class="spaces">    </span><span class="istickedoff">go (String s) = s</span>
+<span class="lineno">  374 </span><span class="spaces">    </span><span class="istickedoff">go (Array arr) = <span class="nottickedoff">T.intercalate &quot;\n&quot; (map go (foldr (:) [] arr))</span></span>
+<span class="lineno">  375 </span><span class="spaces">    </span><span class="istickedoff">go (Object o) = T.intercalate &quot;\n&quot; (map go (KeyMap.elems o))</span>
+<span class="lineno">  376 </span><span class="spaces">    </span><span class="istickedoff">go _ = <span class="nottickedoff">&quot;&quot;</span></span></span>
+<span class="lineno">  377 </span>
+<span class="lineno">  378 </span>data DrillTarget = DrillTarget
+<span class="lineno">  379 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_drillTarget_index</span></span></span> :: !Int
+<span class="lineno">  380 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_drillTarget_path</span></span></span> :: !Text
+<span class="lineno">  381 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_drillTarget_full</span></span></span> :: !Bool
+<span class="lineno">  382 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_drillTarget_offset</span></span></span> :: !(Maybe Int)
+<span class="lineno">  383 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_drillTarget_limit</span></span></span> :: !(Maybe Int)
+<span class="lineno">  384 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  385 </span>
+<span class="lineno">  386 </span>drillTarget :: Maybe Text -&gt; Maybe DrillTarget
+<span class="lineno">  387 </span><span class="decl"><span class="istickedoff">drillTarget Nothing = Nothing</span>
+<span class="lineno">  388 </span><span class="spaces"></span><span class="istickedoff">drillTarget (Just q) =</span>
+<span class="lineno">  389 </span><span class="spaces">  </span><span class="istickedoff">let trimmed = T.strip q</span>
+<span class="lineno">  390 </span><span class="spaces">  </span><span class="istickedoff">in if not (&quot;#&quot; `T.isPrefixOf` trimmed)</span>
+<span class="lineno">  391 </span><span class="spaces">       </span><span class="istickedoff">then Nothing</span>
+<span class="lineno">  392 </span><span class="spaces">       </span><span class="istickedoff">else</span>
+<span class="lineno">  393 </span><span class="spaces">         </span><span class="istickedoff">let afterHash = T.drop 1 trimmed</span>
+<span class="lineno">  394 </span><span class="spaces">             </span><span class="istickedoff">(numText, rest0) = T.breakOn &quot;:&quot; afterHash</span>
+<span class="lineno">  395 </span><span class="spaces">         </span><span class="istickedoff">in if <span class="tickonlyfalse">T.null rest0 || T.null numText || not (T.all isDigit numText)</span></span>
+<span class="lineno">  396 </span><span class="spaces">              </span><span class="istickedoff">then <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  397 </span><span class="spaces">              </span><span class="istickedoff">else</span>
+<span class="lineno">  398 </span><span class="spaces">                </span><span class="istickedoff">let restPath = T.drop 1 rest0</span>
+<span class="lineno">  399 </span><span class="spaces">                    </span><span class="istickedoff">(pathPart, suffixRest) = T.breakOn &quot;:&quot; restPath</span>
+<span class="lineno">  400 </span><span class="spaces">                    </span><span class="istickedoff">suffixes =</span>
+<span class="lineno">  401 </span><span class="spaces">                      </span><span class="istickedoff">if <span class="tickonlytrue">T.null suffixRest</span></span>
+<span class="lineno">  402 </span><span class="spaces">                        </span><span class="istickedoff">then []</span>
+<span class="lineno">  403 </span><span class="spaces">                        </span><span class="istickedoff">else <span class="nottickedoff">T.splitOn &quot;:&quot; (T.drop 1 suffixRest)</span></span>
+<span class="lineno">  404 </span><span class="spaces">                </span><span class="istickedoff">in if <span class="tickonlyfalse">T.null pathPart</span></span>
+<span class="lineno">  405 </span><span class="spaces">                     </span><span class="istickedoff">then <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  406 </span><span class="spaces">                     </span><span class="istickedoff">else parseSuffix (readInt numText) pathPart suffixes</span>
+<span class="lineno">  407 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  408 </span><span class="spaces">    </span><span class="istickedoff">parseSuffix idx path rest =</span>
+<span class="lineno">  409 </span><span class="spaces">      </span><span class="istickedoff">case rest of</span>
+<span class="lineno">  410 </span><span class="spaces">        </span><span class="istickedoff">[] -&gt; Just (DrillTarget idx path False Nothing Nothing)</span>
+<span class="lineno">  411 </span><span class="spaces">        </span><span class="istickedoff">[&quot;full&quot;] -&gt; <span class="nottickedoff">Just (DrillTarget idx path True Nothing Nothing)</span></span>
+<span class="lineno">  412 </span><span class="spaces">        </span><span class="istickedoff">[off] | <span class="nottickedoff">T.all isDigit off</span> -&gt;</span>
+<span class="lineno">  413 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">Just (DrillTarget idx path False (Just (readInt off)) Nothing)</span></span>
+<span class="lineno">  414 </span><span class="spaces">        </span><span class="istickedoff">[off, lim] | <span class="nottickedoff">T.all isDigit off &amp;&amp; T.all isDigit lim</span> -&gt;</span>
+<span class="lineno">  415 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">Just (DrillTarget idx path False (Just (readInt off)) (Just (readInt lim)))</span></span>
+<span class="lineno">  416 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  417 </span>
+<span class="lineno">  418 </span>readInt :: Text -&gt; Int
+<span class="lineno">  419 </span><span class="decl"><span class="istickedoff">readInt = foldl' (\acc c -&gt; acc * 10 + (fromEnum c - fromEnum '0')) 0 . T.unpack</span></span>
+<span class="lineno">  420 </span>
+<span class="lineno">  421 </span>runDrill :: [Message] -&gt; DrillTarget -&gt; Text
+<span class="lineno">  422 </span><span class="decl"><span class="istickedoff">runDrill msgs target =</span>
+<span class="lineno">  423 </span><span class="spaces">  </span><span class="istickedoff">let idx = _drillTarget_index target</span>
+<span class="lineno">  424 </span><span class="spaces">  </span><span class="istickedoff">in case [msg | (i, msg) &lt;- zip [0 ..] msgs, i == idx] of</span>
+<span class="lineno">  425 </span><span class="spaces">       </span><span class="istickedoff">[] -&gt; <span class="nottickedoff">&quot;Entry #&quot; &lt;&gt; tshow idx &lt;&gt; &quot; not found in session history.&quot;</span></span>
+<span class="lineno">  426 </span><span class="spaces">       </span><span class="istickedoff">(msg : _) -&gt;</span>
+<span class="lineno">  427 </span><span class="spaces">         </span><span class="istickedoff">let calls = contentBearingCalls msg</span>
+<span class="lineno">  428 </span><span class="spaces">             </span><span class="istickedoff">matching = [c | c &lt;- calls, <span class="tickonlytrue">_drillTarget_path target `T.isInfixOf` _drillPath c</span>]</span>
+<span class="lineno">  429 </span><span class="spaces">             </span><span class="istickedoff">chosen = if <span class="tickonlyfalse">_drillTarget_path target == &quot;file&quot;</span> then <span class="nottickedoff">calls</span> else matching</span>
+<span class="lineno">  430 </span><span class="spaces">         </span><span class="istickedoff">in case chosen of</span>
+<span class="lineno">  431 </span><span class="spaces">              </span><span class="istickedoff">[] -&gt; <span class="nottickedoff">&quot;No file content found in entry #&quot; &lt;&gt; tshow idx &lt;&gt; &quot;.&quot;</span></span>
+<span class="lineno">  432 </span><span class="spaces">              </span><span class="istickedoff">(c : _) -&gt; formatCallContent c target</span></span>
+<span class="lineno">  433 </span>
+<span class="lineno">  434 </span>data ContentCall = ContentCall
+<span class="lineno">  435 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_drillPath</span></span></span> :: !Text
+<span class="lineno">  436 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_drillTool</span></span></span> :: !Text
+<span class="lineno">  437 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_drillBody</span></span></span> :: !Text
+<span class="lineno">  438 </span>  }
+<span class="lineno">  439 </span>
+<span class="lineno">  440 </span>contentBearingCalls :: Message -&gt; [ContentCall]
+<span class="lineno">  441 </span><span class="decl"><span class="istickedoff">contentBearingCalls msg =</span>
+<span class="lineno">  442 </span><span class="spaces">  </span><span class="istickedoff">[ ContentCall path name body</span>
+<span class="lineno">  443 </span><span class="spaces">  </span><span class="istickedoff">| CbToolUse _ (OpName name) input &lt;- msgContent msg</span>
+<span class="lineno">  444 </span><span class="spaces">  </span><span class="istickedoff">, Just body &lt;- [contentBody input]</span>
+<span class="lineno">  445 </span><span class="spaces">  </span><span class="istickedoff">, path &lt;- extractPaths input</span>
+<span class="lineno">  446 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  447 </span>
+<span class="lineno">  448 </span>contentBody :: Value -&gt; Maybe Text
+<span class="lineno">  449 </span><span class="decl"><span class="istickedoff">contentBody input =</span>
+<span class="lineno">  450 </span><span class="spaces">  </span><span class="istickedoff">case stringField &quot;content&quot; input of</span>
+<span class="lineno">  451 </span><span class="spaces">    </span><span class="istickedoff">Just c | <span class="tickonlytrue">not (T.null c)</span> -&gt; Just c</span>
+<span class="lineno">  452 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt;</span>
+<span class="lineno">  453 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">case stringField &quot;patch&quot; input of</span></span>
+<span class="lineno">  454 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">Just p -&gt; Just p</span></span>
+<span class="lineno">  455 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">Nothing -&gt;</span></span>
+<span class="lineno">  456 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">case (stringField &quot;oldText&quot; input, stringField &quot;newText&quot; input) of</span></span>
+<span class="lineno">  457 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">(Just o, Just n) -&gt; Just (&quot;--- old ---\n&quot; &lt;&gt; o &lt;&gt; &quot;\n--- new ---\n&quot; &lt;&gt; n)</span></span>
+<span class="lineno">  458 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">_ -&gt; Nothing</span></span></span>
+<span class="lineno">  459 </span>
+<span class="lineno">  460 </span>formatCallContent :: ContentCall -&gt; DrillTarget -&gt; Text
+<span class="lineno">  461 </span><span class="decl"><span class="istickedoff">formatCallContent call target =</span>
+<span class="lineno">  462 </span><span class="spaces">  </span><span class="istickedoff">let body = _drillBody call</span>
+<span class="lineno">  463 </span><span class="spaces">      </span><span class="istickedoff">allLines = T.lines body</span>
+<span class="lineno">  464 </span><span class="spaces">      </span><span class="istickedoff">total = length allLines</span>
+<span class="lineno">  465 </span><span class="spaces">      </span><span class="istickedoff">previewLimit = 30</span>
+<span class="lineno">  466 </span><span class="spaces">      </span><span class="istickedoff">header = &quot;File: &quot; &lt;&gt; _drillPath call &lt;&gt; &quot;\nTool: &quot; &lt;&gt; _drillTool call &lt;&gt; &quot;\n\n&quot;</span>
+<span class="lineno">  467 </span><span class="spaces">  </span><span class="istickedoff">in if <span class="tickonlyfalse">_drillTarget_full target</span></span>
+<span class="lineno">  468 </span><span class="spaces">       </span><span class="istickedoff">then <span class="nottickedoff">header &lt;&gt; body</span></span>
+<span class="lineno">  469 </span><span class="spaces">       </span><span class="istickedoff">else case _drillTarget_offset target of</span>
+<span class="lineno">  470 </span><span class="spaces">         </span><span class="istickedoff">Just off -&gt;</span>
+<span class="lineno">  471 </span><span class="spaces">           </span><span class="istickedoff"><span class="nottickedoff">let start = max 0 off</span></span>
+<span class="lineno">  472 </span><span class="spaces">               </span><span class="istickedoff"><span class="nottickedoff">lim = fromMaybe 30 (_drillTarget_limit target)</span></span>
+<span class="lineno">  473 </span><span class="spaces">               </span><span class="istickedoff"><span class="nottickedoff">visible = take lim (drop start allLines)</span></span>
+<span class="lineno">  474 </span><span class="spaces">               </span><span class="istickedoff"><span class="nottickedoff">end = min total (start + lim)</span></span>
+<span class="lineno">  475 </span><span class="spaces">           </span><span class="istickedoff"><span class="nottickedoff">in if null visible</span></span>
+<span class="lineno">  476 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">then &quot;Offset &quot; &lt;&gt; tshow start &lt;&gt; &quot; is beyond file length &quot; &lt;&gt; tshow total &lt;&gt; &quot;.&quot;</span></span>
+<span class="lineno">  477 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">else</span></span>
+<span class="lineno">  478 </span><span class="spaces">                  </span><span class="istickedoff"><span class="nottickedoff">&quot;File: &quot; &lt;&gt; _drillPath call &lt;&gt; &quot;\nTool: &quot; &lt;&gt; _drillTool call</span></span>
+<span class="lineno">  479 </span><span class="spaces">                    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;\nLines &quot; &lt;&gt; tshow (start + 1) &lt;&gt; &quot;-&quot; &lt;&gt; tshow end</span></span>
+<span class="lineno">  480 </span><span class="spaces">                    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; (of &quot; &lt;&gt; tshow total &lt;&gt; &quot;):\n\n&quot; &lt;&gt; T.intercalate &quot;\n&quot; visible</span></span>
+<span class="lineno">  481 </span><span class="spaces">                    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; if end &lt; total</span></span>
+<span class="lineno">  482 </span><span class="spaces">                         </span><span class="istickedoff"><span class="nottickedoff">then &quot;\n\n--- Use #&quot; &lt;&gt; tshow (_drillTarget_index target) &lt;&gt; &quot;:&quot;</span></span>
+<span class="lineno">  483 </span><span class="spaces">                           </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; _drillPath call &lt;&gt; &quot;:&quot; &lt;&gt; tshow end &lt;&gt; &quot; for next lines ---&quot;</span></span>
+<span class="lineno">  484 </span><span class="spaces">                         </span><span class="istickedoff"><span class="nottickedoff">else &quot;&quot;</span></span>
+<span class="lineno">  485 </span><span class="spaces">         </span><span class="istickedoff">Nothing -&gt;</span>
+<span class="lineno">  486 </span><span class="spaces">           </span><span class="istickedoff">if <span class="tickonlyfalse">total &gt; previewLimit</span></span>
+<span class="lineno">  487 </span><span class="spaces">             </span><span class="istickedoff">then <span class="nottickedoff">header &lt;&gt; T.intercalate &quot;\n&quot; (take previewLimit allLines)</span></span>
+<span class="lineno">  488 </span><span class="spaces">               </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;\n\n...(&quot; &lt;&gt; tshow (total - previewLimit) &lt;&gt; &quot; more lines — use #&quot;</span></span>
+<span class="lineno">  489 </span><span class="spaces">               </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; tshow (_drillTarget_index target) &lt;&gt; &quot;:&quot; &lt;&gt; _drillPath call</span></span>
+<span class="lineno">  490 </span><span class="spaces">               </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;:full for complete content)&quot;</span></span>
+<span class="lineno">  491 </span><span class="spaces">             </span><span class="istickedoff">else header &lt;&gt; body</span></span>
+<span class="lineno">  492 </span>
+<span class="lineno">  493 </span>data FileTouch = FileTouch
+<span class="lineno">  494 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_fileTouch_index</span></span></span> :: !Int
+<span class="lineno">  495 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_fileTouch_tool</span></span></span> :: !Text
+<span class="lineno">  496 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  497 </span>
+<span class="lineno">  498 </span>data TouchedFile = TouchedFile
+<span class="lineno">  499 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_touchedFile_path</span></span></span> :: !Text
+<span class="lineno">  500 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_touchedFile_entries</span></span></span> :: ![FileTouch]
+<span class="lineno">  501 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  502 </span>
+<span class="lineno">  503 </span>getTouchedFiles :: [Message] -&gt; [TouchedFile]
+<span class="lineno">  504 </span><span class="decl"><span class="istickedoff">getTouchedFiles msgs =</span>
+<span class="lineno">  505 </span><span class="spaces">  </span><span class="istickedoff">foldl' addMsg [] (zip [0 ..] msgs)</span>
+<span class="lineno">  506 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  507 </span><span class="spaces">    </span><span class="istickedoff">addMsg acc (idx, msg) =</span>
+<span class="lineno">  508 </span><span class="spaces">      </span><span class="istickedoff">foldl' (addCall idx) acc</span>
+<span class="lineno">  509 </span><span class="spaces">        </span><span class="istickedoff">[ (name, path)</span>
+<span class="lineno">  510 </span><span class="spaces">        </span><span class="istickedoff">| CbToolUse _ (OpName name) input &lt;- msgContent msg</span>
+<span class="lineno">  511 </span><span class="spaces">        </span><span class="istickedoff">, path &lt;- extractPaths input</span>
+<span class="lineno">  512 </span><span class="spaces">        </span><span class="istickedoff">]</span>
+<span class="lineno">  513 </span><span class="spaces">    </span><span class="istickedoff">addCall idx acc (name, path) =</span>
+<span class="lineno">  514 </span><span class="spaces">      </span><span class="istickedoff">let touch = FileTouch idx name</span>
+<span class="lineno">  515 </span><span class="spaces">      </span><span class="istickedoff">in case break <span class="nottickedoff">(\tf -&gt; _touchedFile_path tf == path)</span> acc of</span>
+<span class="lineno">  516 </span><span class="spaces">           </span><span class="istickedoff">(_, []) -&gt; acc &lt;&gt; [TouchedFile path [touch]]</span>
+<span class="lineno">  517 </span><span class="spaces">           </span><span class="istickedoff">(before, tf : after) -&gt;</span>
+<span class="lineno">  518 </span><span class="spaces">             </span><span class="istickedoff"><span class="nottickedoff">before &lt;&gt; [tf { _touchedFile_entries = _touchedFile_entries tf &lt;&gt; [touch] }] &lt;&gt; after</span></span></span>
+<span class="lineno">  519 </span>
+<span class="lineno">  520 </span>runTouched :: [Message] -&gt; Int -&gt; Text
+<span class="lineno">  521 </span><span class="decl"><span class="istickedoff">runTouched msgs page =</span>
+<span class="lineno">  522 </span><span class="spaces">  </span><span class="istickedoff">let touched = getTouchedFiles msgs</span>
+<span class="lineno">  523 </span><span class="spaces">  </span><span class="istickedoff">in if <span class="tickonlyfalse">null touched</span></span>
+<span class="lineno">  524 </span><span class="spaces">       </span><span class="istickedoff">then <span class="nottickedoff">&quot;No file operations found in session history.&quot;</span></span>
+<span class="lineno">  525 </span><span class="spaces">       </span><span class="istickedoff">else</span>
+<span class="lineno">  526 </span><span class="spaces">         </span><span class="istickedoff">let totalPages = pagesFor 5 (length touched)</span>
+<span class="lineno">  527 </span><span class="spaces">             </span><span class="istickedoff">pageFiles = pageSlice 5 page touched</span>
+<span class="lineno">  528 </span><span class="spaces">             </span><span class="istickedoff">header =</span>
+<span class="lineno">  529 </span><span class="spaces">               </span><span class="istickedoff">if <span class="tickonlyfalse">totalPages &gt; 1</span></span>
+<span class="lineno">  530 </span><span class="spaces">                 </span><span class="istickedoff">then <span class="nottickedoff">&quot;Page &quot; &lt;&gt; tshow page &lt;&gt; &quot;/&quot; &lt;&gt; tshow totalPages</span></span>
+<span class="lineno">  531 </span><span class="spaces">                   </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; (&quot; &lt;&gt; tshow (length touched) &lt;&gt; &quot; total files)&quot;</span></span>
+<span class="lineno">  532 </span><span class="spaces">                 </span><span class="istickedoff">else tshow (length touched) &lt;&gt; &quot; files touched&quot;</span>
+<span class="lineno">  533 </span><span class="spaces">             </span><span class="istickedoff">linesOut =</span>
+<span class="lineno">  534 </span><span class="spaces">               </span><span class="istickedoff">[ &quot;  &quot; &lt;&gt; shortPath (_touchedFile_path tf) &lt;&gt; &quot;    &quot;</span>
+<span class="lineno">  535 </span><span class="spaces">                   </span><span class="istickedoff">&lt;&gt; T.intercalate <span class="nottickedoff">&quot;, &quot;</span> [ &quot;#&quot; &lt;&gt; tshow (_fileTouch_index e)</span>
+<span class="lineno">  536 </span><span class="spaces">                                         </span><span class="istickedoff">&lt;&gt; &quot; (&quot; &lt;&gt; _fileTouch_tool e &lt;&gt; &quot;)&quot;</span>
+<span class="lineno">  537 </span><span class="spaces">                                         </span><span class="istickedoff">| e &lt;- _touchedFile_entries tf ]</span>
+<span class="lineno">  538 </span><span class="spaces">               </span><span class="istickedoff">| tf &lt;- pageFiles</span>
+<span class="lineno">  539 </span><span class="spaces">               </span><span class="istickedoff">]</span>
+<span class="lineno">  540 </span><span class="spaces">             </span><span class="istickedoff">footer =</span>
+<span class="lineno">  541 </span><span class="spaces">               </span><span class="istickedoff">if <span class="tickonlyfalse">page &lt; totalPages</span></span>
+<span class="lineno">  542 </span><span class="spaces">                 </span><span class="istickedoff">then <span class="nottickedoff">&quot;\n\n--- Use page:&quot; &lt;&gt; tshow (page + 1) &lt;&gt; &quot; for more results ---&quot;</span></span>
+<span class="lineno">  543 </span><span class="spaces">                 </span><span class="istickedoff">else &quot;&quot;</span>
+<span class="lineno">  544 </span><span class="spaces">         </span><span class="istickedoff">in if <span class="tickonlyfalse">page &gt; totalPages</span></span>
+<span class="lineno">  545 </span><span class="spaces">              </span><span class="istickedoff">then <span class="nottickedoff">&quot;Page &quot; &lt;&gt; tshow page &lt;&gt; &quot; is outside the available range 1-&quot;</span></span>
+<span class="lineno">  546 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; tshow totalPages &lt;&gt; &quot;.&quot;</span></span>
+<span class="lineno">  547 </span><span class="spaces">              </span><span class="istickedoff">else header &lt;&gt; &quot;:\n\n&quot; &lt;&gt; T.intercalate <span class="nottickedoff">&quot;\n&quot;</span> linesOut &lt;&gt; footer</span></span>
+<span class="lineno">  548 </span>
+<span class="lineno">  549 </span>shortPath :: Text -&gt; Text
+<span class="lineno">  550 </span><span class="decl"><span class="istickedoff">shortPath p =</span>
+<span class="lineno">  551 </span><span class="spaces">  </span><span class="istickedoff">let parts = T.splitOn &quot;/&quot; (T.replace &quot;\\&quot; &quot;/&quot; p)</span>
+<span class="lineno">  552 </span><span class="spaces">  </span><span class="istickedoff">in if <span class="tickonlyfalse">length parts &gt; 3</span> then <span class="nottickedoff">&quot;.../&quot; &lt;&gt; T.intercalate &quot;/&quot; (drop (length parts - 3) parts)</span> else p</span></span>
+<span class="lineno">  553 </span>
+<span class="lineno">  554 </span>formatEntries :: Text -&gt; [RenderedEntry] -&gt; Text
+<span class="lineno">  555 </span><span class="decl"><span class="istickedoff">formatEntries header entries =</span>
+<span class="lineno">  556 </span><span class="spaces">  </span><span class="istickedoff">if <span class="tickonlyfalse">null entries</span></span>
+<span class="lineno">  557 </span><span class="spaces">    </span><span class="istickedoff">then <span class="nottickedoff">&quot;No entries in session history.&quot;</span></span>
+<span class="lineno">  558 </span><span class="spaces">    </span><span class="istickedoff">else header &lt;&gt; &quot; (&quot; &lt;&gt; tshow (length entries) &lt;&gt; &quot; entries):\n\n&quot;</span>
+<span class="lineno">  559 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; T.intercalate &quot;\n\n&quot; (map one entries)</span>
+<span class="lineno">  560 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  561 </span><span class="spaces">    </span><span class="istickedoff">one e =</span>
+<span class="lineno">  562 </span><span class="spaces">      </span><span class="istickedoff">&quot;#&quot; &lt;&gt; tshow (reIndex e) &lt;&gt; &quot; [&quot; &lt;&gt; reRole e &lt;&gt; &quot;]&quot;</span>
+<span class="lineno">  563 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; (if null (reFiles e) then &quot;&quot; else &quot; files:[&quot; &lt;&gt; T.intercalate <span class="nottickedoff">&quot;, &quot;</span> (reFiles e) &lt;&gt; &quot;]&quot;)</span>
+<span class="lineno">  564 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot; &quot; &lt;&gt; reSummary e</span></span>
+<span class="lineno">  565 </span>
+<span class="lineno">  566 </span>formatSearchHits :: Text -&gt; Text -&gt; [SearchHit] -&gt; Text
+<span class="lineno">  567 </span><span class="decl"><span class="istickedoff">formatSearchHits header query hits =</span>
+<span class="lineno">  568 </span><span class="spaces">  </span><span class="istickedoff">header &lt;&gt; &quot; for \&quot;&quot; &lt;&gt; query &lt;&gt; &quot;\&quot;:\n\n&quot;</span>
+<span class="lineno">  569 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; T.intercalate &quot;\n\n&quot; (map one hits)</span>
+<span class="lineno">  570 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  571 </span><span class="spaces">    </span><span class="istickedoff">one h =</span>
+<span class="lineno">  572 </span><span class="spaces">      </span><span class="istickedoff">let e = _searchHit_entry h</span>
+<span class="lineno">  573 </span><span class="spaces">      </span><span class="istickedoff">in &quot;#&quot; &lt;&gt; tshow (reIndex e) &lt;&gt; &quot; [&quot; &lt;&gt; reRole e &lt;&gt; &quot;]&quot;</span>
+<span class="lineno">  574 </span><span class="spaces">           </span><span class="istickedoff">&lt;&gt; (if <span class="tickonlytrue">null (reFiles e)</span> then &quot;&quot; else <span class="nottickedoff">&quot; files:[&quot; &lt;&gt; T.intercalate &quot;, &quot; (reFiles e) &lt;&gt; &quot;]&quot;</span>)</span>
+<span class="lineno">  575 </span><span class="spaces">           </span><span class="istickedoff">&lt;&gt; &quot; &quot; &lt;&gt; fromMaybe <span class="nottickedoff">(reSummary e)</span> (_searchHit_snippet h)</span></span>
+<span class="lineno">  576 </span>
+<span class="lineno">  577 </span>pagesFor :: Int -&gt; Int -&gt; Int
+<span class="lineno">  578 </span><span class="decl"><span class="istickedoff">pagesFor size total = max 1 ((total + size - 1) `div` size)</span></span>
+<span class="lineno">  579 </span>
+<span class="lineno">  580 </span>pageSlice :: Int -&gt; Int -&gt; [a] -&gt; [a]
+<span class="lineno">  581 </span><span class="decl"><span class="istickedoff">pageSlice size page = take size . drop ((max 1 page - 1) * size)</span></span>
+<span class="lineno">  582 </span>
+<span class="lineno">  583 </span>takeEndList :: Int -&gt; [a] -&gt; [a]
+<span class="lineno">  584 </span><span class="decl"><span class="nottickedoff">takeEndList n xs = drop (max 0 (length xs - n)) xs</span></span>
+<span class="lineno">  585 </span>
+<span class="lineno">  586 </span>capOutput :: Text -&gt; Text
+<span class="lineno">  587 </span><span class="decl"><span class="istickedoff">capOutput text</span>
+<span class="lineno">  588 </span><span class="spaces">  </span><span class="istickedoff">| T.length text &lt;= cap = text</span>
+<span class="lineno">  589 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  590 </span><span class="spaces">      </span><span class="istickedoff">&quot;Warning: output clipped at 50000 of &quot; &lt;&gt; tshow (T.length text)</span>
+<span class="lineno">  591 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot; chars (one recall result is capped at 50 KB). Ask for less at once: fewer expand indices, a narrower query, or a line range for file content ('#N:path:offset:limit').\n\n&quot;</span>
+<span class="lineno">  592 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; T.take cap text</span>
+<span class="lineno">  593 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;\n...[clipped at 50 KB]&quot;</span>
+<span class="lineno">  594 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  595 </span><span class="spaces">    </span><span class="istickedoff">cap = 50000</span></span>
+<span class="lineno">  596 </span>
+<span class="lineno">  597 </span>clip :: Int -&gt; Text -&gt; Text
+<span class="lineno">  598 </span><span class="decl"><span class="istickedoff">clip n t</span>
+<span class="lineno">  599 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">T.length t &lt;= n</span> = t</span>
+<span class="lineno">  600 </span><span class="spaces">  </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> = <span class="nottickedoff">T.take n t &lt;&gt; &quot;…&quot;</span></span></span>
+<span class="lineno">  601 </span>
+<span class="lineno">  602 </span>tshow :: Show a =&gt; a -&gt; Text
+<span class="lineno">  603 </span><span class="decl"><span class="istickedoff">tshow = T.pack . show</span></span>
+<span class="lineno">  604 </span>
+
+</pre>
+</body>
+</html>

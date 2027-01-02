@@ -1,0 +1,140 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The preview origin: a second listener that serves a static site from its
+<span class="lineno">    3 </span>-- own origin, addressed by a token minted for one folder.
+<span class="lineno">    4 </span>--
+<span class="lineno">    5 </span>-- = Why a token, not a path
+<span class="lineno">    6 </span>--
+<span class="lineno">    7 </span>-- On the gateway origin the previewed folder is a URL segment
+<span class="lineno">    8 </span>-- ('handleSiteFile': @\/api\/files\/site\/\&lt;root\&gt;\/\&lt;rel\&gt;@). That is safe
+<span class="lineno">    9 </span>-- only while nothing can run: a documih without script cannot choose a
+<span class="lineno">   10 </span>-- different root. The moment script is allowed — which is the whole point of
+<span class="lineno">   11 </span>-- a second origin — a URL-addressed root becomes a hole: the page could
+<span class="lineno">   12 </span>-- @fetch@ @\/api\/files\/site\/\&lt;any other folder\&gt;\/@ on its own origin and
+<span class="lineno">   13 </span>-- read the response, because it is same-origin with itself.
+<span class="lineno">   14 </span>--
+<span class="lineno">   15 </span>-- So the folder is pinned server-side at mint time: 'mintPreviewSite' takes a
+<span class="lineno">   16 </span>-- folder and returns a token; the URL carries only the token. A token that
+<span class="lineno">   17 </span>-- was never minted resolves to nothing, and a minted token reaches exactly
+<span class="lineno">   18 </span>-- the folder it was minted for — the confinement ('siteRelPath', the
+<span class="lineno">   19 </span>-- canonical-equality symlink check, 'checkBlockedPath') is then the same
+<span class="lineno">   20 </span>-- check the explorer applies, relative to that one folder.
+<span class="lineno">   21 </span>--
+<span class="lineno">   22 </span>-- = Why the origin is separate
+<span class="lineno">   23 </span>--
+<span class="lineno">   24 </span>-- Script runs on the preview origin, so the origin must not be the gateway's.
+<span class="lineno">   25 </span>-- A different port is a different origin, and 'Seal.Gateway.OriginGuard'
+<span class="lineno">   26 </span>-- refuses another loopback port as the operator's origin, so a scripted page
+<span class="lineno">   27 </span>-- cannot mutate the gateway (403) and cannot read a gateway response (no CORS
+<span class="lineno">   28 </span>-- header is ever sent). The CSP 'sitePreviewOriginCsp' is the matching policy
+<span class="lineno">   29 </span>-- on the response side.
+<span class="lineno">   30 </span>module Seal.Gateway.SitePreviewOrigin
+<span class="lineno">   31 </span>  ( previewOriginApp
+<span class="lineno">   32 </span>  , runPreviewOrigin
+<span class="lineno">   33 </span>  , previewOriginAt
+<span class="lineno">   34 </span>  , PreviewOriginHandle
+<span class="lineno">   35 </span>  , newPreviewOrigin
+<span class="lineno">   36 </span>  , mintPreviewSite
+<span class="lineno">   37 </span>  , resolvePreviewSite
+<span class="lineno">   38 </span>  , previewOriginUrl
+<span class="lineno">   39 </span>  , previewOriginBaseUrl
+<span class="lineno">   40 </span>  , setPreviewOriginBase
+<span class="lineno">   41 </span>  ) where
+<span class="lineno">   42 </span>
+<span class="lineno">   43 </span>import Data.Text (Text)
+<span class="lineno">   44 </span>import Data.Text qualified as T
+<span class="lineno">   45 </span>import Data.String (fromString)
+<span class="lineno">   46 </span>import Network.HTTP.Types (methodGet, status404)
+<span class="lineno">   47 </span>import Network.Socket
+<span class="lineno">   48 </span>  ( SockAddr (SockAddrInet), Socket, SocketOption (ReuseAddr)
+<span class="lineno">   49 </span>  , SocketType (Stream), addrAddress, addrSocketType, bind, defaultHints
+<span class="lineno">   50 </span>  , getAddrInfo, getSocketName, listen, openSocket, setSocketOption )
+<span class="lineno">   51 </span>import Network.Wai (Application, pathInfo, requestMethod, responseLBS)
+<span class="lineno">   52 </span>import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket, setHost)
+<span class="lineno">   53 </span>import Network.Wai.Handler.WarpTLS (runTLSSocket, tlsSettings)
+<span class="lineno">   54 </span>
+<span class="lineno">   55 </span>import Seal.Gateway.API
+<span class="lineno">   56 </span>  ( ApiDeps (..), SiteServing (..), serveSiteTree, siteDisabledResponse )
+<span class="lineno">   57 </span>import Seal.Gateway.Config (GatewayConfig (..), tlsEnabled)
+<span class="lineno">   58 </span>import Seal.Gateway.PreviewToken
+<span class="lineno">   59 </span>  ( PreviewOriginHandle, mintPreviewSite, newPreviewOrigin, previewOriginBase
+<span class="lineno">   60 </span>  , previewOriginBaseUrl, previewOriginUrl, resolvePreviewSite
+<span class="lineno">   61 </span>  , setPreviewOriginBase )
+<span class="lineno">   62 </span>import Seal.Gateway.SitePreview
+<span class="lineno">   63 </span>  ( sitePreviewOriginCsp, sitePreviewOriginMediaTypeFor )
+<span class="lineno">   64 </span>
+<span class="lineno">   65 </span>previewOriginApp :: ApiDeps -&gt; PreviewOriginHandle -&gt; Application
+<span class="lineno">   66 </span><span class="decl"><span class="istickedoff">previewOriginApp deps h req respond =</span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">case (requestMethod req, pathInfo req) of</span>
+<span class="lineno">   68 </span><span class="spaces">    </span><span class="istickedoff">(m, &quot;s&quot; : tok : rest) | m == methodGet -&gt; respond =&lt;&lt; serve <span class="nottickedoff">req</span> tok rest</span>
+<span class="lineno">   69 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; respond (responseLBS status404 [] &quot;&quot;)</span>
+<span class="lineno">   70 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   71 </span><span class="spaces">    </span><span class="istickedoff">serve _req tok rest = do</span>
+<span class="lineno">   72 </span><span class="spaces">      </span><span class="istickedoff">mRoot &lt;- resolvePreviewSite h tok</span>
+<span class="lineno">   73 </span><span class="spaces">      </span><span class="istickedoff">case mRoot of</span>
+<span class="lineno">   74 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; pure (responseLBS status404 [] &quot;&quot;)</span>
+<span class="lineno">   75 </span><span class="spaces">        </span><span class="istickedoff">Just root -&gt;</span>
+<span class="lineno">   76 </span><span class="spaces">          </span><span class="istickedoff">if not (adFileExplorerEnabled deps)</span>
+<span class="lineno">   77 </span><span class="spaces">            </span><span class="istickedoff">then pure siteDisabledResponse</span>
+<span class="lineno">   78 </span><span class="spaces">            </span><span class="istickedoff">else serveSiteTree deps (SiteServing</span>
+<span class="lineno">   79 </span><span class="spaces">              </span><span class="istickedoff">{ srvRoot    = root</span>
+<span class="lineno">   80 </span><span class="spaces">              </span><span class="istickedoff">, srvRootSeg = T.pack root</span>
+<span class="lineno">   81 </span><span class="spaces">              </span><span class="istickedoff">, srvUrl     = previewOriginBase tok</span>
+<span class="lineno">   82 </span><span class="spaces">              </span><span class="istickedoff">, srvCsp     = sitePreviewOriginCsp</span>
+<span class="lineno">   83 </span><span class="spaces">              </span><span class="istickedoff">, srvMediaType = sitePreviewOriginMediaTypeFor</span>
+<span class="lineno">   84 </span><span class="spaces">              </span><span class="istickedoff">}) rest</span></span>
+<span class="lineno">   85 </span>
+<span class="lineno">   86 </span>previewOriginAt :: GatewayConfig -&gt; Text -&gt; Int -&gt; Text
+<span class="lineno">   87 </span><span class="decl"><span class="istickedoff">previewOriginAt cfg host port =</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">(if tlsEnabled cfg then &quot;https://&quot; else &quot;http://&quot;)</span>
+<span class="lineno">   89 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; host &lt;&gt; &quot;:&quot; &lt;&gt; T.pack (show port)</span></span>
+<span class="lineno">   90 </span>
+<span class="lineno">   91 </span>runPreviewOrigin :: GatewayConfig -&gt; ApiDeps -&gt; PreviewOriginHandle -&gt; IO ()
+<span class="lineno">   92 </span><span class="decl"><span class="istickedoff">runPreviewOrigin cfg deps h = do</span>
+<span class="lineno">   93 </span><span class="spaces">  </span><span class="istickedoff">let host = gcHost cfg</span>
+<span class="lineno">   94 </span><span class="spaces">  </span><span class="istickedoff">sock &lt;- bindPreviewSocket (T.unpack host)</span>
+<span class="lineno">   95 </span><span class="spaces">  </span><span class="istickedoff">port &lt;- socketPort sock</span>
+<span class="lineno">   96 </span><span class="spaces">  </span><span class="istickedoff">setPreviewOriginBase h (previewOriginAt cfg host port)</span>
+<span class="lineno">   97 </span><span class="spaces">  </span><span class="istickedoff">let settings = setHost (fromString (T.unpack host)) defaultSettings</span>
+<span class="lineno">   98 </span><span class="spaces">      </span><span class="istickedoff">app = previewOriginApp deps h</span>
+<span class="lineno">   99 </span><span class="spaces">  </span><span class="istickedoff">case (gcTlsCert cfg, <span class="nottickedoff">gcTlsKey cfg</span>) of</span>
+<span class="lineno">  100 </span><span class="spaces">    </span><span class="istickedoff">(Just cert, Just key) -&gt;</span>
+<span class="lineno">  101 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">runTLSSocket (tlsSettings (T.unpack cert) (T.unpack key)) settings sock app</span></span>
+<span class="lineno">  102 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; runSettingsSocket settings sock app</span></span>
+<span class="lineno">  103 </span>
+<span class="lineno">  104 </span>bindPreviewSocket :: String -&gt; IO Socket
+<span class="lineno">  105 </span><span class="decl"><span class="istickedoff">bindPreviewSocket host = do</span>
+<span class="lineno">  106 </span><span class="spaces">  </span><span class="istickedoff">addr : _ &lt;- getAddrInfo (Just defaultHints { addrSocketType = Stream })</span>
+<span class="lineno">  107 </span><span class="spaces">                          </span><span class="istickedoff">(Just host) (Just &quot;0&quot;)</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">sock &lt;- openSocket addr</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">setSocketOption sock ReuseAddr 1</span>
+<span class="lineno">  110 </span><span class="spaces">  </span><span class="istickedoff">bind sock (addrAddress addr)</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">listen sock 8</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">pure sock</span></span>
+<span class="lineno">  113 </span>
+<span class="lineno">  114 </span>socketPort :: Socket -&gt; IO Int
+<span class="lineno">  115 </span><span class="decl"><span class="istickedoff">socketPort sock = do</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">SockAddrInet p _ &lt;- getSocketName sock</span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">pure (fromIntegral p)</span></span>
+
+</pre>
+</body>
+</html>

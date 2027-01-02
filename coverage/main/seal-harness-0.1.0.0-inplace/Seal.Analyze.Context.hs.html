@@ -1,0 +1,416 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Analyze.Context
+<span class="lineno">    3 </span>  ( ContextResult (..)
+<span class="lineno">    4 </span>  , emptyContextResult
+<span class="lineno">    5 </span>  , MsgRow (..)
+<span class="lineno">    6 </span>  , KindRow (..)
+<span class="lineno">    7 </span>  , CalibRow (..)
+<span class="lineno">    8 </span>  , TruncRow (..)
+<span class="lineno">    9 </span>  , LoopHealth (..)
+<span class="lineno">   10 </span>  , emptyLoopHealth
+<span class="lineno">   11 </span>  , analyseContext
+<span class="lineno">   12 </span>  , attributeMessages
+<span class="lineno">   13 </span>  , messageBytes
+<span class="lineno">   14 </span>  , messageTags
+<span class="lineno">   15 </span>  , messageRoleOf
+<span class="lineno">   16 </span>  , kindRowName
+<span class="lineno">   17 </span>  ) where
+<span class="lineno">   18 </span>
+<span class="lineno">   19 </span>import Data.Aeson (Value (..))
+<span class="lineno">   20 </span>import Data.Aeson.Key qualified as Key
+<span class="lineno">   21 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   22 </span>import Data.List (sortOn)
+<span class="lineno">   23 </span>import Data.Map.Strict (Map)
+<span class="lineno">   24 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   25 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   26 </span>import Data.Set qualified as Set
+<span class="lineno">   27 </span>import Data.Text (Text)
+<span class="lineno">   28 </span>import Data.Text qualified as T
+<span class="lineno">   29 </span>
+<span class="lineno">   30 </span>import Seal.Agent.ContextCompaction
+<span class="lineno">   31 </span>  ( Checkpoint (..), ContextAnchor (..), RequestPlan (..), checkpointFromMeta,
+<span class="lineno">   32 </span>    isMeasurement, planRequest )
+<span class="lineno">   33 </span>import Seal.Agent.ContextUsage
+<span class="lineno">   34 </span>  ( TokenCost (..), estimateTokenCount, tokenCostFor )
+<span class="lineno">   35 </span>import Seal.Analyze.Types (BlockTag (..), MessageRole (..), blockTagText )
+<span class="lineno">   36 </span>import Seal.Core.RepeatKey (canonicalKey)
+<span class="lineno">   37 </span>import Seal.Core.Types (ModelId (..), OpName (..))
+<span class="lineno">   38 </span>import Seal.Providers.Class
+<span class="lineno">   39 </span>import Seal.Transcript.Entries
+<span class="lineno">   40 </span>  ( Envelope (..), EntryKind (..), EntryRecord (..), effectiveEnvelope )
+<span class="lineno">   41 </span>
+<span class="lineno">   42 </span>data MsgRow = MsgRow
+<span class="lineno">   43 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">mrIndex</span></span></span>     :: !Int
+<span class="lineno">   44 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">mrRole</span></span></span>      :: !MessageRole
+<span class="lineno">   45 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">mrBlocks</span></span></span>    :: ![BlockTag]
+<span class="lineno">   46 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">mrBytes</span></span></span>     :: !Int
+<span class="lineno">   47 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">mrEstTokens</span></span></span> :: !Int
+<span class="lineno">   48 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   49 </span>
+<span class="lineno">   50 </span>data KindRow = KindRow
+<span class="lineno">   51 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">krName</span></span></span>      :: !Text
+<span class="lineno">   52 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">krBytes</span></span></span>     :: !(Maybe Int)
+<span class="lineno">   53 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">krEstTokens</span></span></span> :: !Int
+<span class="lineno">   54 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   55 </span>
+<span class="lineno">   56 </span>data CalibRow = CalibRow
+<span class="lineno">   57 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">crRequest</span></span></span>   :: !Int
+<span class="lineno">   58 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">crEstimate</span></span></span>  :: !Int
+<span class="lineno">   59 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">crFull</span></span></span>      :: !Int
+<span class="lineno">   60 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">crRecorded</span></span></span>  :: !Int
+<span class="lineno">   61 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">crTruncated</span></span></span> :: !Bool
+<span class="lineno">   62 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">crRatio</span></span></span>     :: !Double
+<span class="lineno">   63 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">crAnchored</span></span></span>  :: !Bool
+<span class="lineno">   64 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   65 </span>
+<span class="lineno">   66 </span>data TruncRow = TruncRow
+<span class="lineno">   67 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">trRequest</span></span></span>   :: !Int
+<span class="lineno">   68 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">trConvLen</span></span></span>   :: !Int
+<span class="lineno">   69 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">trEstimate</span></span></span>  :: !Int
+<span class="lineno">   70 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">trWindow</span></span></span>    :: !Int
+<span class="lineno">   71 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">trBudget</span></span></span>    :: !(Maybe Int)
+<span class="lineno">   72 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">trKept</span></span></span>      :: !Int
+<span class="lineno">   73 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">trDropped</span></span></span>   :: !Int
+<span class="lineno">   74 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">trTruncated</span></span></span> :: !Bool
+<span class="lineno">   75 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   76 </span>
+<span class="lineno">   77 </span>data LoopHealth = LoopHealth
+<span class="lineno">   78 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">lhMaxTurns</span></span></span>    :: ![Int]
+<span class="lineno">   79 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">lhRepeats</span></span></span>     :: ![(Text, Int, Int)]
+<span class="lineno">   80 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">lhRepeatExtra</span></span></span> :: !Int
+<span class="lineno">   81 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">lhFailedByOp</span></span></span>  :: ![(Text, Int)]
+<span class="lineno">   82 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">lhCapValue</span></span></span>    :: !(Maybe Int)
+<span class="lineno">   83 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   84 </span>
+<span class="lineno">   85 </span>emptyLoopHealth :: LoopHealth
+<span class="lineno">   86 </span><span class="decl"><span class="istickedoff">emptyLoopHealth = LoopHealth</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">{ lhMaxTurns = []</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">, lhRepeats = []</span>
+<span class="lineno">   89 </span><span class="spaces">  </span><span class="istickedoff">, lhRepeatExtra = 0</span>
+<span class="lineno">   90 </span><span class="spaces">  </span><span class="istickedoff">, lhFailedByOp = []</span>
+<span class="lineno">   91 </span><span class="spaces">  </span><span class="istickedoff">, lhCapValue = Nothing</span>
+<span class="lineno">   92 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">   93 </span>
+<span class="lineno">   94 </span>data ContextResult = ContextResult
+<span class="lineno">   95 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">ctxMessages</span></span></span>        :: ![MsgRow]
+<span class="lineno">   96 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ctxKinds</span></span></span>           :: ![KindRow]
+<span class="lineno">   97 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ctxCalibration</span></span></span>     :: ![CalibRow]
+<span class="lineno">   98 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ctxTruncations</span></span></span>     :: ![TruncRow]
+<span class="lineno">   99 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ctxLoopHealth</span></span></span>      :: !LoopHealth
+<span class="lineno">  100 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ctxAbsentConv</span></span></span>      :: !Bool
+<span class="lineno">  101 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ctxPreambleCount</span></span></span>   :: !Int
+<span class="lineno">  102 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ctxUnknownModels</span></span></span>   :: !Int
+<span class="lineno">  103 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ctxAttributionNote</span></span></span> :: !(Maybe Int)
+<span class="lineno">  104 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ctxThinkingSent</span></span></span>    :: !Bool
+<span class="lineno">  105 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  106 </span>
+<span class="lineno">  107 </span>emptyContextResult :: ContextResult
+<span class="lineno">  108 </span><span class="decl"><span class="istickedoff">emptyContextResult = ContextResult</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">{ ctxMessages = []</span>
+<span class="lineno">  110 </span><span class="spaces">  </span><span class="istickedoff">, ctxKinds = []</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">, ctxCalibration = []</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">, ctxTruncations = []</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">, ctxLoopHealth = emptyLoopHealth</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">, ctxAbsentConv = False</span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="istickedoff">, ctxPreambleCount = 0</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">, ctxUnknownModels = 0</span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">, ctxAttributionNote = Nothing</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">, ctxThinkingSent = True</span>
+<span class="lineno">  119 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  120 </span>
+<span class="lineno">  121 </span>messageRoleOf :: Message -&gt; MessageRole
+<span class="lineno">  122 </span><span class="decl"><span class="istickedoff">messageRoleOf (Message User _)      = RoleUser</span>
+<span class="lineno">  123 </span><span class="spaces"></span><span class="istickedoff">messageRoleOf (Message Assistant _) = RoleAssistant</span></span>
+<span class="lineno">  124 </span>
+<span class="lineno">  125 </span>messageTags :: Message -&gt; [BlockTag]
+<span class="lineno">  126 </span><span class="decl"><span class="istickedoff">messageTags (Message _ blocks) = map tagOf blocks</span>
+<span class="lineno">  127 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  128 </span><span class="spaces">    </span><span class="istickedoff">tagOf (CbText _)     = TagText</span>
+<span class="lineno">  129 </span><span class="spaces">    </span><span class="istickedoff">tagOf (CbThinking _) = TagThinking</span>
+<span class="lineno">  130 </span><span class="spaces">    </span><span class="istickedoff">tagOf CbToolUse{}    = <span class="nottickedoff">TagToolUse</span></span>
+<span class="lineno">  131 </span><span class="spaces">    </span><span class="istickedoff">tagOf CbToolResult{} = <span class="nottickedoff">TagToolResult</span></span>
+<span class="lineno">  132 </span><span class="spaces">    </span><span class="istickedoff">tagOf CbAttachment{} = <span class="nottickedoff">TagAttachment</span></span></span>
+<span class="lineno">  133 </span>
+<span class="lineno">  134 </span>messageBytes :: Message -&gt; Int
+<span class="lineno">  135 </span><span class="decl"><span class="istickedoff">messageBytes (Message _ blocks) = sum (map blockBytes blocks)</span>
+<span class="lineno">  136 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  137 </span><span class="spaces">    </span><span class="istickedoff">blockBytes (CbText t) = T.length t</span>
+<span class="lineno">  138 </span><span class="spaces">    </span><span class="istickedoff">blockBytes (CbThinking t) = T.length t</span>
+<span class="lineno">  139 </span><span class="spaces">    </span><span class="istickedoff">blockBytes (CbToolResult _ parts _) = <span class="nottickedoff">sum (map partBytes parts)</span></span>
+<span class="lineno">  140 </span><span class="spaces">    </span><span class="istickedoff">blockBytes _ = <span class="nottickedoff">0</span></span>
+<span class="lineno">  141 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">partBytes (TrpText t) = T.length t</span></span></span>
+<span class="lineno">  142 </span>
+<span class="lineno">  143 </span>kindRowName :: BlockTag -&gt; Text
+<span class="lineno">  144 </span><span class="decl"><span class="istickedoff">kindRowName = blockTagText</span></span>
+<span class="lineno">  145 </span>
+<span class="lineno">  146 </span>attributeMessages :: [EntryRecord] -&gt; [(Int, EntryRecord)]
+<span class="lineno">  147 </span><span class="decl"><span class="istickedoff">attributeMessages = go 0</span>
+<span class="lineno">  148 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  149 </span><span class="spaces">    </span><span class="istickedoff">go _ [] = []</span>
+<span class="lineno">  150 </span><span class="spaces">    </span><span class="istickedoff">go written (e : es) =</span>
+<span class="lineno">  151 </span><span class="spaces">      </span><span class="istickedoff">let n = newLines written e</span>
+<span class="lineno">  152 </span><span class="spaces">          </span><span class="istickedoff">out = [ (written + k, <span class="nottickedoff">e</span>) | k &lt;- [0 .. n - 1] ]</span>
+<span class="lineno">  153 </span><span class="spaces">      </span><span class="istickedoff">in out ++ go (written + n) es</span>
+<span class="lineno">  154 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  155 </span><span class="spaces">    </span><span class="istickedoff">newLines written e</span>
+<span class="lineno">  156 </span><span class="spaces">      </span><span class="istickedoff">| erKind e == EKHarness = max 0 (erConvLen e)</span>
+<span class="lineno">  157 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = max 0 (erConvLen e - written)</span></span>
+<span class="lineno">  158 </span>
+<span class="lineno">  159 </span>analyseContext
+<span class="lineno">  160 </span>  :: Text
+<span class="lineno">  161 </span>  -&gt; [EntryRecord]
+<span class="lineno">  162 </span>  -&gt; [Message]
+<span class="lineno">  163 </span>  -&gt; ContextResult
+<span class="lineno">  164 </span><span class="decl"><span class="istickedoff">analyseContext providerLabel entries msgs =</span>
+<span class="lineno">  165 </span><span class="spaces">  </span><span class="istickedoff">ContextResult</span>
+<span class="lineno">  166 </span><span class="spaces">    </span><span class="istickedoff">{ ctxMessages = ledger</span>
+<span class="lineno">  167 </span><span class="spaces">    </span><span class="istickedoff">, ctxKinds = kindRows envs ledger</span>
+<span class="lineno">  168 </span><span class="spaces">    </span><span class="istickedoff">, ctxCalibration = calibration cost providerLabel envs msgs</span>
+<span class="lineno">  169 </span><span class="spaces">    </span><span class="istickedoff">, ctxTruncations = truncReplay cost providerLabel envs msgs</span>
+<span class="lineno">  170 </span><span class="spaces">    </span><span class="istickedoff">, ctxLoopHealth = loopHealthOf entries</span>
+<span class="lineno">  171 </span><span class="spaces">    </span><span class="istickedoff">, ctxAbsentConv = False</span>
+<span class="lineno">  172 </span><span class="spaces">    </span><span class="istickedoff">, ctxPreambleCount = length [ <span class="nottickedoff">()</span> | (e, _) &lt;- envs, erKind e == EKRequest</span>
+<span class="lineno">  173 </span><span class="spaces">                                     </span><span class="istickedoff">, erConvLen e == 0 ]</span>
+<span class="lineno">  174 </span><span class="spaces">    </span><span class="istickedoff">, ctxUnknownModels = length [ <span class="nottickedoff">()</span> | (e, env) &lt;- envs, erKind e == EKRequest</span>
+<span class="lineno">  175 </span><span class="spaces">                                     </span><span class="istickedoff">, erConvLen e &gt; 0, <span class="tickonlyfalse">unknownModel env</span> ]</span>
+<span class="lineno">  176 </span><span class="spaces">    </span><span class="istickedoff">, ctxAttributionNote = note</span>
+<span class="lineno">  177 </span><span class="spaces">    </span><span class="istickedoff">, ctxThinkingSent = _tokenCost_thinking cost</span>
+<span class="lineno">  178 </span><span class="spaces">    </span><span class="istickedoff">}</span>
+<span class="lineno">  179 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  180 </span><span class="spaces">    </span><span class="istickedoff">envs = effectiveEnvelope defaultEnv entries</span>
+<span class="lineno">  181 </span><span class="spaces">    </span><span class="istickedoff">cost = tokenCostFor providerLabel (firstModelText envs)</span>
+<span class="lineno">  182 </span><span class="spaces">    </span><span class="istickedoff">ledger = zipWith (mkMsgRow cost) [0 ..] msgs</span>
+<span class="lineno">  183 </span><span class="spaces">    </span><span class="istickedoff">attributed = length (attributeMessages entries)</span>
+<span class="lineno">  184 </span><span class="spaces">    </span><span class="istickedoff">note = if attributed == length msgs</span>
+<span class="lineno">  185 </span><span class="spaces">             </span><span class="istickedoff">then Nothing</span>
+<span class="lineno">  186 </span><span class="spaces">             </span><span class="istickedoff">else Just <span class="nottickedoff">(length msgs - attributed)</span></span></span>
+<span class="lineno">  187 </span>
+<span class="lineno">  188 </span>defaultEnv :: Envelope
+<span class="lineno">  189 </span><span class="decl"><span class="istickedoff">defaultEnv = Envelope (ModelId &quot;&quot;) Nothing [] <span class="nottickedoff">ToolAuto</span> <span class="nottickedoff">0</span></span></span>
+<span class="lineno">  190 </span>
+<span class="lineno">  191 </span>firstModelText :: [(EntryRecord, Envelope)] -&gt; Text
+<span class="lineno">  192 </span><span class="decl"><span class="istickedoff">firstModelText envs = case [ m | (_, env) &lt;- envs, let ModelId m = envModel env</span>
+<span class="lineno">  193 </span><span class="spaces">                              </span><span class="istickedoff">, not (T.null m) ] of</span>
+<span class="lineno">  194 </span><span class="spaces">  </span><span class="istickedoff">(m : _) -&gt; m</span>
+<span class="lineno">  195 </span><span class="spaces">  </span><span class="istickedoff">[]      -&gt; &quot;&quot;</span></span>
+<span class="lineno">  196 </span>
+<span class="lineno">  197 </span>unknownModel :: Envelope -&gt; Bool
+<span class="lineno">  198 </span><span class="decl"><span class="istickedoff">unknownModel env = let ModelId m = envModel env in T.null m</span></span>
+<span class="lineno">  199 </span>
+<span class="lineno">  200 </span>mkMsgRow :: TokenCost -&gt; Int -&gt; Message -&gt; MsgRow
+<span class="lineno">  201 </span><span class="decl"><span class="istickedoff">mkMsgRow cost i m = MsgRow</span>
+<span class="lineno">  202 </span><span class="spaces">  </span><span class="istickedoff">{ mrIndex = i</span>
+<span class="lineno">  203 </span><span class="spaces">  </span><span class="istickedoff">, mrRole = messageRoleOf m</span>
+<span class="lineno">  204 </span><span class="spaces">  </span><span class="istickedoff">, mrBlocks = messageTags m</span>
+<span class="lineno">  205 </span><span class="spaces">  </span><span class="istickedoff">, mrBytes = messageBytes m</span>
+<span class="lineno">  206 </span><span class="spaces">  </span><span class="istickedoff">, mrEstTokens = estimateTokenCount cost Nothing [m] []</span>
+<span class="lineno">  207 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  208 </span>
+<span class="lineno">  209 </span>kindRows :: [(EntryRecord, Envelope)] -&gt; [MsgRow] -&gt; [KindRow]
+<span class="lineno">  210 </span><span class="decl"><span class="istickedoff">kindRows envs ledger =</span>
+<span class="lineno">  211 </span><span class="spaces">  </span><span class="istickedoff">sortOn (negate . krEstTokens) convRows &lt;&gt; synthetic</span>
+<span class="lineno">  212 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  213 </span><span class="spaces">    </span><span class="istickedoff">tags = [minBound .. maxBound] :: [BlockTag]</span>
+<span class="lineno">  214 </span><span class="spaces">    </span><span class="istickedoff">convRows =</span>
+<span class="lineno">  215 </span><span class="spaces">      </span><span class="istickedoff">[ KindRow (kindRowName t) (Just (sumBytes t)) (sumTokens t) | t &lt;- tags ]</span>
+<span class="lineno">  216 </span><span class="spaces">    </span><span class="istickedoff">sumBytes t = sum [ mrBytes r | r &lt;- ledger, t `elem` mrBlocks r ]</span>
+<span class="lineno">  217 </span><span class="spaces">    </span><span class="istickedoff">sumTokens t = sum [ mrEstTokens r | r &lt;- ledger, t `elem` mrBlocks r ]</span>
+<span class="lineno">  218 </span><span class="spaces">    </span><span class="istickedoff">firstEnv = case [ env | (e, env) &lt;- envs, <span class="tickonlytrue">erKind e == EKRequest</span> ] of</span>
+<span class="lineno">  219 </span><span class="spaces">      </span><span class="istickedoff">(env : _) -&gt; Just env</span>
+<span class="lineno">  220 </span><span class="spaces">      </span><span class="istickedoff">[]        -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  221 </span><span class="spaces">    </span><span class="istickedoff">synthetic = case firstEnv of</span>
+<span class="lineno">  222 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">[]</span></span>
+<span class="lineno">  223 </span><span class="spaces">      </span><span class="istickedoff">Just env -&gt;</span>
+<span class="lineno">  224 </span><span class="spaces">        </span><span class="istickedoff">[ KindRow &quot;system&quot; Nothing (textTokens (fromMaybe &quot;&quot; (envSystem env)))</span>
+<span class="lineno">  225 </span><span class="spaces">        </span><span class="istickedoff">, KindRow &quot;tool-definitions&quot; Nothing (toolTokens (envTools env)) ]</span>
+<span class="lineno">  226 </span><span class="spaces">    </span><span class="istickedoff">textTokens t = if T.null t then 0 else max 1 (T.length t `div` 4)</span>
+<span class="lineno">  227 </span><span class="spaces">    </span><span class="istickedoff">toolTokens = length</span></span>
+<span class="lineno">  228 </span>
+<span class="lineno">  229 </span>anchorTriples
+<span class="lineno">  230 </span>  :: Text
+<span class="lineno">  231 </span>  -&gt; [(EntryRecord, Envelope)]
+<span class="lineno">  232 </span>  -&gt; [(EntryRecord, Envelope, Maybe ContextAnchor)]
+<span class="lineno">  233 </span><span class="decl"><span class="istickedoff">anchorTriples providerLabel = go (ReplayAnchor Nothing Nothing)</span>
+<span class="lineno">  234 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  235 </span><span class="spaces">    </span><span class="istickedoff">go _ [] = []</span>
+<span class="lineno">  236 </span><span class="spaces">    </span><span class="istickedoff">go st ((e, env) : rest) =</span>
+<span class="lineno">  237 </span><span class="spaces">      </span><span class="istickedoff">(e, env, _replayAnchor_anchor st)</span>
+<span class="lineno">  238 </span><span class="spaces">        </span><span class="istickedoff">: go (step st e env) rest</span>
+<span class="lineno">  239 </span><span class="spaces">    </span><span class="istickedoff">step st e env = case erKind e of</span>
+<span class="lineno">  240 </span><span class="spaces">      </span><span class="istickedoff">EKCompaction -&gt; <span class="nottickedoff">ReplayAnchor Nothing</span></span>
+<span class="lineno">  241 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">(cpKeptFrom &lt;$&gt; checkpointFromMeta (erMeta e))</span></span>
+<span class="lineno">  242 </span><span class="spaces">      </span><span class="istickedoff">EKResponse -&gt; case erUsage e of</span>
+<span class="lineno">  243 </span><span class="spaces">        </span><span class="istickedoff">Just usage | <span class="tickonlytrue">isMeasurement usage</span> -&gt; ReplayAnchor</span>
+<span class="lineno">  244 </span><span class="spaces">          </span><span class="istickedoff">{ _replayAnchor_anchor = Just ContextAnchor</span>
+<span class="lineno">  245 </span><span class="spaces">              </span><span class="istickedoff">{ caTokens   = uInput usage</span>
+<span class="lineno">  246 </span><span class="spaces">              </span><span class="istickedoff">, caFrom     = erConvLen e - 1</span>
+<span class="lineno">  247 </span><span class="spaces">              </span><span class="istickedoff">, caProvider = providerLabel</span>
+<span class="lineno">  248 </span><span class="spaces">              </span><span class="istickedoff">, caModel    = envModel env</span>
+<span class="lineno">  249 </span><span class="spaces">              </span><span class="istickedoff">, caSystem   = envSystem env</span>
+<span class="lineno">  250 </span><span class="spaces">              </span><span class="istickedoff">, caTools    = envTools env</span>
+<span class="lineno">  251 </span><span class="spaces">              </span><span class="istickedoff">, caKeptFrom = _replayAnchor_keptFrom st</span>
+<span class="lineno">  252 </span><span class="spaces">              </span><span class="istickedoff">}</span>
+<span class="lineno">  253 </span><span class="spaces">          </span><span class="istickedoff">, _replayAnchor_keptFrom = _replayAnchor_keptFrom st</span>
+<span class="lineno">  254 </span><span class="spaces">          </span><span class="istickedoff">}</span>
+<span class="lineno">  255 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">st</span></span>
+<span class="lineno">  256 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; st</span></span>
+<span class="lineno">  257 </span>
+<span class="lineno">  258 </span>data ReplayAnchor = ReplayAnchor
+<span class="lineno">  259 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_replayAnchor_anchor</span></span></span>   :: !(Maybe ContextAnchor)
+<span class="lineno">  260 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_replayAnchor_keptFrom</span></span></span> :: !(Maybe Int)
+<span class="lineno">  261 </span>  }
+<span class="lineno">  262 </span>
+<span class="lineno">  263 </span>truncReplay :: TokenCost -&gt; Text -&gt; [(EntryRecord, Envelope)] -&gt; [Message] -&gt; [TruncRow]
+<span class="lineno">  264 </span><span class="decl"><span class="istickedoff">truncReplay cost providerLabel envs msgs =</span>
+<span class="lineno">  265 </span><span class="spaces">  </span><span class="istickedoff">go 1 (anchorTriples providerLabel envs)</span>
+<span class="lineno">  266 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  267 </span><span class="spaces">    </span><span class="istickedoff">go _ [] = []</span>
+<span class="lineno">  268 </span><span class="spaces">    </span><span class="istickedoff">go n ((e, env, mAnchor) : rest)</span>
+<span class="lineno">  269 </span><span class="spaces">      </span><span class="istickedoff">| erKind e == EKRequest &amp;&amp; erConvLen e &gt; 0 =</span>
+<span class="lineno">  270 </span><span class="spaces">          </span><span class="istickedoff">let prefix = take (erConvLen e) msgs</span>
+<span class="lineno">  271 </span><span class="spaces">              </span><span class="istickedoff">plan = planRequest cost providerLabel (modelText env)</span>
+<span class="lineno">  272 </span><span class="spaces">                       </span><span class="istickedoff">(envSystem env) prefix (envTools env)</span>
+<span class="lineno">  273 </span><span class="spaces">                       </span><span class="istickedoff">(envMaxTokens env) mAnchor</span>
+<span class="lineno">  274 </span><span class="spaces">              </span><span class="istickedoff">row = TruncRow</span>
+<span class="lineno">  275 </span><span class="spaces">                </span><span class="istickedoff">{ trRequest = n</span>
+<span class="lineno">  276 </span><span class="spaces">                </span><span class="istickedoff">, trConvLen = erConvLen e</span>
+<span class="lineno">  277 </span><span class="spaces">                </span><span class="istickedoff">, trEstimate = rpEstimate plan</span>
+<span class="lineno">  278 </span><span class="spaces">                </span><span class="istickedoff">, trWindow = rpWindow plan</span>
+<span class="lineno">  279 </span><span class="spaces">                </span><span class="istickedoff">, trBudget = rpBudget plan</span>
+<span class="lineno">  280 </span><span class="spaces">                </span><span class="istickedoff">, trKept = rpKept plan</span>
+<span class="lineno">  281 </span><span class="spaces">                </span><span class="istickedoff">, trDropped = rpDropped plan</span>
+<span class="lineno">  282 </span><span class="spaces">                </span><span class="istickedoff">, trTruncated = rpTruncate plan</span>
+<span class="lineno">  283 </span><span class="spaces">                </span><span class="istickedoff">}</span>
+<span class="lineno">  284 </span><span class="spaces">          </span><span class="istickedoff">in row : go (n + 1) rest</span>
+<span class="lineno">  285 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = go n rest</span></span>
+<span class="lineno">  286 </span>
+<span class="lineno">  287 </span>modelText :: Envelope -&gt; Text
+<span class="lineno">  288 </span><span class="decl"><span class="istickedoff">modelText env = let ModelId m = envModel env in m</span></span>
+<span class="lineno">  289 </span>
+<span class="lineno">  290 </span>calibration :: TokenCost -&gt; Text -&gt; [(EntryRecord, Envelope)] -&gt; [Message] -&gt; [CalibRow]
+<span class="lineno">  291 </span><span class="decl"><span class="istickedoff">calibration cost providerLabel envs msgs =</span>
+<span class="lineno">  292 </span><span class="spaces">  </span><span class="istickedoff">map mkRow (pairResponses (anchorTriples providerLabel envs))</span>
+<span class="lineno">  293 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  294 </span><span class="spaces">    </span><span class="istickedoff">mkRow (n, req, mAnchor, resp) =</span>
+<span class="lineno">  295 </span><span class="spaces">      </span><span class="istickedoff">let env = snd req</span>
+<span class="lineno">  296 </span><span class="spaces">          </span><span class="istickedoff">prefix = take (erConvLen (fst req)) msgs</span>
+<span class="lineno">  297 </span><span class="spaces">          </span><span class="istickedoff">plan = planRequest cost providerLabel (modelText env)</span>
+<span class="lineno">  298 </span><span class="spaces">                   </span><span class="istickedoff">(envSystem env) prefix (envTools env)</span>
+<span class="lineno">  299 </span><span class="spaces">                   </span><span class="istickedoff">(envMaxTokens env) mAnchor</span>
+<span class="lineno">  300 </span><span class="spaces">          </span><span class="istickedoff">recorded = maybe <span class="nottickedoff">0</span> uInput (erUsage (fst resp))</span>
+<span class="lineno">  301 </span><span class="spaces">          </span><span class="istickedoff">estSent = estimateTokenCount cost (envSystem env) (rpSend plan)</span>
+<span class="lineno">  302 </span><span class="spaces">                      </span><span class="istickedoff">(envTools env)</span>
+<span class="lineno">  303 </span><span class="spaces">          </span><span class="istickedoff">ratio = if <span class="tickonlyfalse">recorded &lt;= 0</span> then <span class="nottickedoff">0</span> else fromIntegral estSent / fromIntegral recorded</span>
+<span class="lineno">  304 </span><span class="spaces">      </span><span class="istickedoff">in CalibRow</span>
+<span class="lineno">  305 </span><span class="spaces">           </span><span class="istickedoff">{ crRequest = n</span>
+<span class="lineno">  306 </span><span class="spaces">           </span><span class="istickedoff">, crEstimate = estSent</span>
+<span class="lineno">  307 </span><span class="spaces">           </span><span class="istickedoff">, crFull = rpEstimate plan</span>
+<span class="lineno">  308 </span><span class="spaces">           </span><span class="istickedoff">, crRecorded = recorded</span>
+<span class="lineno">  309 </span><span class="spaces">           </span><span class="istickedoff">, crTruncated = rpTruncate plan</span>
+<span class="lineno">  310 </span><span class="spaces">           </span><span class="istickedoff">, crRatio = ratio</span>
+<span class="lineno">  311 </span><span class="spaces">           </span><span class="istickedoff">, crAnchored = rpAnchored plan</span>
+<span class="lineno">  312 </span><span class="spaces">           </span><span class="istickedoff">}</span></span>
+<span class="lineno">  313 </span>
+<span class="lineno">  314 </span>pairResponses
+<span class="lineno">  315 </span>  :: [(EntryRecord, Envelope, Maybe ContextAnchor)]
+<span class="lineno">  316 </span>  -&gt; [(Int, (EntryRecord, Envelope), Maybe ContextAnchor, (EntryRecord, Envelope))]
+<span class="lineno">  317 </span><span class="decl"><span class="istickedoff">pairResponses = go 1 Nothing []</span>
+<span class="lineno">  318 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  319 </span><span class="spaces">    </span><span class="istickedoff">go _ _ acc [] = reverse acc</span>
+<span class="lineno">  320 </span><span class="spaces">    </span><span class="istickedoff">go n mPending acc ((e, env, mAnchor) : rest)</span>
+<span class="lineno">  321 </span><span class="spaces">      </span><span class="istickedoff">| erKind e == EKRequest &amp;&amp; erConvLen e &gt; 0 =</span>
+<span class="lineno">  322 </span><span class="spaces">          </span><span class="istickedoff">go (n + 1) (Just (n, (e, env), mAnchor)) acc rest</span>
+<span class="lineno">  323 </span><span class="spaces">      </span><span class="istickedoff">| erKind e == EKResponse =</span>
+<span class="lineno">  324 </span><span class="spaces">          </span><span class="istickedoff">case mPending of</span>
+<span class="lineno">  325 </span><span class="spaces">            </span><span class="istickedoff">Just (n', req, anchor) -&gt;</span>
+<span class="lineno">  326 </span><span class="spaces">              </span><span class="istickedoff">let acc' = case erUsage e of</span>
+<span class="lineno">  327 </span><span class="spaces">                           </span><span class="istickedoff">Just _  -&gt; (n', req, anchor, (e, <span class="nottickedoff">env</span>)) : acc</span>
+<span class="lineno">  328 </span><span class="spaces">                           </span><span class="istickedoff">Nothing -&gt; acc</span>
+<span class="lineno">  329 </span><span class="spaces">              </span><span class="istickedoff">in go n <span class="nottickedoff">Nothing</span> acc' rest</span>
+<span class="lineno">  330 </span><span class="spaces">            </span><span class="istickedoff">Nothing -&gt; go <span class="nottickedoff">n</span> Nothing acc rest</span>
+<span class="lineno">  331 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = go <span class="nottickedoff">n</span> mPending acc rest</span></span>
+<span class="lineno">  332 </span>
+<span class="lineno">  333 </span>loopHealthOf :: [EntryRecord] -&gt; LoopHealth
+<span class="lineno">  334 </span><span class="decl"><span class="istickedoff">loopHealthOf entries = LoopHealth</span>
+<span class="lineno">  335 </span><span class="spaces">  </span><span class="istickedoff">{ lhMaxTurns = maxTurns</span>
+<span class="lineno">  336 </span><span class="spaces">  </span><span class="istickedoff">, lhRepeats = repeats</span>
+<span class="lineno">  337 </span><span class="spaces">  </span><span class="istickedoff">, lhRepeatExtra = sum [ redundant | (_, _, redundant) &lt;- repeats ]</span>
+<span class="lineno">  338 </span><span class="spaces">  </span><span class="istickedoff">, lhFailedByOp = failed</span>
+<span class="lineno">  339 </span><span class="spaces">  </span><span class="istickedoff">, lhCapValue = capValue</span>
+<span class="lineno">  340 </span><span class="spaces">  </span><span class="istickedoff">}</span>
+<span class="lineno">  341 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  342 </span><span class="spaces">    </span><span class="istickedoff">capValue = case [ <span class="nottickedoff">requestsInCappedTurn i</span> | (i, e) &lt;- zip [0 ..] entries</span>
+<span class="lineno">  343 </span><span class="spaces">                                            </span><span class="istickedoff">, erKind e == EKResponse</span>
+<span class="lineno">  344 </span><span class="spaces">                                            </span><span class="istickedoff">, outcomeIs e == Just &quot;max_turns&quot; ] of</span>
+<span class="lineno">  345 </span><span class="spaces">      </span><span class="istickedoff">(n : _) -&gt; Just <span class="nottickedoff">n</span></span>
+<span class="lineno">  346 </span><span class="spaces">      </span><span class="istickedoff">[]      -&gt; Nothing</span>
+<span class="lineno">  347 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">requestsInCappedTurn i =</span></span>
+<span class="lineno">  348 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">let before = reverse (take i entries)</span></span>
+<span class="lineno">  349 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">fromStart = takeWhile (not . isTurnStart) before</span></span>
+<span class="lineno">  350 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">turnStart = take 1 (dropWhile (not . isTurnStart) before)</span></span>
+<span class="lineno">  351 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">in length [ () | e &lt;- turnStart &lt;&gt; reverse fromStart, erKind e == EKRequest ]</span></span>
+<span class="lineno">  352 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">isTurnStart e = erKind e == EKRequest &amp;&amp; erJust (erEnvelope e)</span></span>
+<span class="lineno">  353 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">erJust (Just _) = True</span></span>
+<span class="lineno">  354 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">erJust Nothing = False</span></span>
+<span class="lineno">  355 </span><span class="spaces">    </span><span class="istickedoff">maxTurns = [ erConvLen e | e &lt;- entries, erKind e == EKResponse</span>
+<span class="lineno">  356 </span><span class="spaces">                             </span><span class="istickedoff">, outcomeIs e == Just &quot;max_turns&quot; ]</span>
+<span class="lineno">  357 </span><span class="spaces">    </span><span class="istickedoff">invocations = [ (op, input) | e &lt;- entries, erKind e == EKHarness</span>
+<span class="lineno">  358 </span><span class="spaces">                                </span><span class="istickedoff">, not (isResultEntry e)</span>
+<span class="lineno">  359 </span><span class="spaces">                                </span><span class="istickedoff">, justOp &lt;- [opNameOf e], Just op &lt;- [justOp]</span>
+<span class="lineno">  360 </span><span class="spaces">                                </span><span class="istickedoff">, justInput &lt;- [inputOf e], Just input &lt;- [justInput] ]</span>
+<span class="lineno">  361 </span><span class="spaces">    </span><span class="istickedoff">byOp :: Map Text [Text]</span>
+<span class="lineno">  362 </span><span class="spaces">    </span><span class="istickedoff">byOp = Map.fromListWith (&lt;&gt;)</span>
+<span class="lineno">  363 </span><span class="spaces">      </span><span class="istickedoff">[ (op, [canonicalKey (OpName op) input]) | (op, input) &lt;- invocations ]</span>
+<span class="lineno">  364 </span><span class="spaces">    </span><span class="istickedoff">repeats = sortOn (\(_, n, _) -&gt; negate n)</span>
+<span class="lineno">  365 </span><span class="spaces">      </span><span class="istickedoff">[ (op, length keys, length keys - Set.size (Set.fromList keys))</span>
+<span class="lineno">  366 </span><span class="spaces">      </span><span class="istickedoff">| (op, keys) &lt;- Map.toList byOp ]</span>
+<span class="lineno">  367 </span><span class="spaces">    </span><span class="istickedoff">failed = Map.toList (Map.fromListWith <span class="nottickedoff">(+)</span></span>
+<span class="lineno">  368 </span><span class="spaces">      </span><span class="istickedoff">[ (op, 1 :: Int) | e &lt;- entries, erKind e == EKHarness</span>
+<span class="lineno">  369 </span><span class="spaces">                       </span><span class="istickedoff">, hasFailure e</span>
+<span class="lineno">  370 </span><span class="spaces">                       </span><span class="istickedoff">, justOp &lt;- [opNameOf e], Just op &lt;- [justOp] ])</span></span>
+<span class="lineno">  371 </span>
+<span class="lineno">  372 </span>outcomeIs :: EntryRecord -&gt; Maybe Text
+<span class="lineno">  373 </span><span class="decl"><span class="istickedoff">outcomeIs e = case Map.lookup &quot;outcome&quot; (erMeta e) of</span>
+<span class="lineno">  374 </span><span class="spaces">  </span><span class="istickedoff">Just (String o) -&gt; Just o</span>
+<span class="lineno">  375 </span><span class="spaces">  </span><span class="istickedoff">_               -&gt; Nothing</span></span>
+<span class="lineno">  376 </span>
+<span class="lineno">  377 </span>opNameOf :: EntryRecord -&gt; Maybe Text
+<span class="lineno">  378 </span><span class="decl"><span class="istickedoff">opNameOf e = case Map.lookup &quot;op&quot; (erMeta e) of</span>
+<span class="lineno">  379 </span><span class="spaces">  </span><span class="istickedoff">Just (Object o) -&gt; case KeyMap.lookup (Key.fromText &quot;name&quot;) o of</span>
+<span class="lineno">  380 </span><span class="spaces">    </span><span class="istickedoff">Just (String nm) -&gt; Just nm</span>
+<span class="lineno">  381 </span><span class="spaces">    </span><span class="istickedoff">_                -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  382 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  383 </span>
+<span class="lineno">  384 </span>inputOf :: EntryRecord -&gt; Maybe Value
+<span class="lineno">  385 </span><span class="decl"><span class="istickedoff">inputOf e = case Map.lookup &quot;input&quot; (erMeta e) of</span>
+<span class="lineno">  386 </span><span class="spaces">  </span><span class="istickedoff">Just v | <span class="tickonlytrue">not (isResultEntry e)</span> -&gt; Just v</span>
+<span class="lineno">  387 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  388 </span>
+<span class="lineno">  389 </span>isResultEntry :: EntryRecord -&gt; Bool
+<span class="lineno">  390 </span><span class="decl"><span class="istickedoff">isResultEntry e = Map.member &quot;result&quot; (erMeta e)</span></span>
+<span class="lineno">  391 </span>
+<span class="lineno">  392 </span>hasFailure :: EntryRecord -&gt; Bool
+<span class="lineno">  393 </span><span class="decl"><span class="istickedoff">hasFailure e = Map.member &quot;error&quot; (erMeta e) || Map.member &quot;timeout_s&quot; (erMeta e)</span></span>
+
+</pre>
+</body>
+</html>

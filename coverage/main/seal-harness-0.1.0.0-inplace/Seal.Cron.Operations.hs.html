@@ -1,0 +1,276 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Cron.Operations
+<span class="lineno">    3 </span>  ( createJob
+<span class="lineno">    4 </span>  , updateJob
+<span class="lineno">    5 </span>  , updateJobWhen
+<span class="lineno">    6 </span>  , setJobEnabled
+<span class="lineno">    7 </span>  , deleteJob
+<span class="lineno">    8 </span>  , dedupSlug
+<span class="lineno">    9 </span>  , CronUpdate (..)
+<span class="lineno">   10 </span>  ) where
+<span class="lineno">   11 </span>
+<span class="lineno">   12 </span>import Control.Applicative ((&lt;|&gt;))
+<span class="lineno">   13 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   14 </span>import Data.Text (Text)
+<span class="lineno">   15 </span>import Data.Text qualified as T
+<span class="lineno">   16 </span>import Data.Time (UTCTime, getCurrentTime)
+<span class="lineno">   17 </span>
+<span class="lineno">   18 </span>import Seal.Agent.Def.Types (mkAgentDefId)
+<span class="lineno">   19 </span>import Seal.Providers.Registry (isProviderName)
+<span class="lineno">   20 </span>import Seal.Cron.Types
+<span class="lineno">   21 </span>import Seal.Cron.Store
+<span class="lineno">   22 </span>
+<span class="lineno">   23 </span>data CronUpdate = CronUpdate
+<span class="lineno">   24 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">cuName</span></span></span>       :: Maybe Text
+<span class="lineno">   25 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cuSchedule</span></span></span>   :: Maybe Text
+<span class="lineno">   26 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cuTimezone</span></span></span>   :: Maybe Text
+<span class="lineno">   27 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cuPrompt</span></span></span>     :: Maybe Text
+<span class="lineno">   28 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cuAgentDefId</span></span></span> :: Maybe Text
+<span class="lineno">   29 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cuProvider</span></span></span>   :: Maybe Text
+<span class="lineno">   30 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cuModel</span></span></span>      :: Maybe Text
+<span class="lineno">   31 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cuEnabled</span></span></span>    :: Maybe Bool
+<span class="lineno">   32 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cuOneShot</span></span></span>    :: Maybe Bool
+<span class="lineno">   33 </span>  }
+<span class="lineno">   34 </span>
+<span class="lineno">   35 </span>createJob
+<span class="lineno">   36 </span>  :: CronStore
+<span class="lineno">   37 </span>  -&gt; Text
+<span class="lineno">   38 </span>  -&gt; Text
+<span class="lineno">   39 </span>  -&gt; Maybe Text
+<span class="lineno">   40 </span>  -&gt; Text
+<span class="lineno">   41 </span>  -&gt; Maybe Text
+<span class="lineno">   42 </span>  -&gt; Maybe Text
+<span class="lineno">   43 </span>  -&gt; Maybe Text
+<span class="lineno">   44 </span>  -&gt; Bool
+<span class="lineno">   45 </span>  -&gt; Bool
+<span class="lineno">   46 </span>  -&gt; IO (Either Text CronJob)
+<span class="lineno">   47 </span><span class="decl"><span class="istickedoff">createJob store name schedStr mTzStr prompt mAgentDefId mProvider mModel enabled oneShot</span>
+<span class="lineno">   48 </span><span class="spaces">  </span><span class="istickedoff">| T.null name || T.length name &gt; 100 =</span>
+<span class="lineno">   49 </span><span class="spaces">      </span><span class="istickedoff">pure (Left <span class="nottickedoff">&quot;name must be 1-100 characters&quot;</span>)</span>
+<span class="lineno">   50 </span><span class="spaces">  </span><span class="istickedoff">| T.null prompt || T.length prompt &gt; 4000 =</span>
+<span class="lineno">   51 </span><span class="spaces">      </span><span class="istickedoff">pure (Left <span class="nottickedoff">&quot;prompt must be 1-4000 characters&quot;</span>)</span>
+<span class="lineno">   52 </span><span class="spaces">  </span><span class="istickedoff">| &quot;/&quot; `T.isPrefixOf` T.stripStart prompt =</span>
+<span class="lineno">   53 </span><span class="spaces">      </span><span class="istickedoff">pure (Left <span class="nottickedoff">&quot;prompt must not start with '/'&quot;</span>)</span>
+<span class="lineno">   54 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">   55 </span><span class="spaces">      </span><span class="istickedoff">case mkCronExpr schedStr of</span>
+<span class="lineno">   56 </span><span class="spaces">        </span><span class="istickedoff">Left e -&gt; pure (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">   57 </span><span class="spaces">        </span><span class="istickedoff">Right expr -&gt; do</span>
+<span class="lineno">   58 </span><span class="spaces">          </span><span class="istickedoff">mValidTz &lt;- validateTimezone mTzStr</span>
+<span class="lineno">   59 </span><span class="spaces">          </span><span class="istickedoff">case mValidTz of</span>
+<span class="lineno">   60 </span><span class="spaces">            </span><span class="istickedoff">Left e -&gt; pure (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">   61 </span><span class="spaces">            </span><span class="istickedoff">Right mTz -&gt;</span>
+<span class="lineno">   62 </span><span class="spaces">              </span><span class="istickedoff">case validateAgentDefId mAgentDefId of</span>
+<span class="lineno">   63 </span><span class="spaces">                </span><span class="istickedoff">Left e -&gt; pure (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">   64 </span><span class="spaces">                </span><span class="istickedoff">Right mValidAid -&gt;</span>
+<span class="lineno">   65 </span><span class="spaces">                  </span><span class="istickedoff">case validateProvider mProvider of</span>
+<span class="lineno">   66 </span><span class="spaces">                    </span><span class="istickedoff">Left e -&gt; pure (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">   67 </span><span class="spaces">                    </span><span class="istickedoff">Right mValidProv -&gt; do</span>
+<span class="lineno">   68 </span><span class="spaces">                      </span><span class="istickedoff">allJobs &lt;- csList store False</span>
+<span class="lineno">   69 </span><span class="spaces">                      </span><span class="istickedoff">if length allJobs &gt;= 100</span>
+<span class="lineno">   70 </span><span class="spaces">                        </span><span class="istickedoff">then pure (Left <span class="nottickedoff">&quot;maximum job count (100) reached&quot;</span>)</span>
+<span class="lineno">   71 </span><span class="spaces">                        </span><span class="istickedoff">else do</span>
+<span class="lineno">   72 </span><span class="spaces">                          </span><span class="istickedoff">let baseSlug = slugify name</span>
+<span class="lineno">   73 </span><span class="spaces">                          </span><span class="istickedoff">existingIds &lt;- map (cronJobIdText . cjId) &lt;$&gt; csList store False</span>
+<span class="lineno">   74 </span><span class="spaces">                          </span><span class="istickedoff">let slug = dedupSlug baseSlug existingIds</span>
+<span class="lineno">   75 </span><span class="spaces">                          </span><span class="istickedoff">case mkCronJobId slug of</span>
+<span class="lineno">   76 </span><span class="spaces">                            </span><span class="istickedoff">Left e -&gt; <span class="nottickedoff">pure (Left e)</span></span>
+<span class="lineno">   77 </span><span class="spaces">                            </span><span class="istickedoff">Right jid -&gt; do</span>
+<span class="lineno">   78 </span><span class="spaces">                              </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">   79 </span><span class="spaces">                              </span><span class="istickedoff">let job = CronJob</span>
+<span class="lineno">   80 </span><span class="spaces">                                    </span><span class="istickedoff">{ cjId = jid, cjName = name</span>
+<span class="lineno">   81 </span><span class="spaces">                                    </span><span class="istickedoff">, cjSchedule = expr, cjTimezone = mTz</span>
+<span class="lineno">   82 </span><span class="spaces">                                    </span><span class="istickedoff">, cjPrompt = prompt</span>
+<span class="lineno">   83 </span><span class="spaces">                                    </span><span class="istickedoff">, cjAgentDefId = mValidAid</span>
+<span class="lineno">   84 </span><span class="spaces">                                    </span><span class="istickedoff">, cjProvider = mValidProv</span>
+<span class="lineno">   85 </span><span class="spaces">                                    </span><span class="istickedoff">, cjModel = validateModel mModel</span>
+<span class="lineno">   86 </span><span class="spaces">                                    </span><span class="istickedoff">, cjEnabled = enabled</span>
+<span class="lineno">   87 </span><span class="spaces">                                    </span><span class="istickedoff">, cjOneShot = oneShot</span>
+<span class="lineno">   88 </span><span class="spaces">                                    </span><span class="istickedoff">, cjCreatedAt = now, cjUpdatedAt = now</span>
+<span class="lineno">   89 </span><span class="spaces">                                    </span><span class="istickedoff">, cjLastFire = Nothing</span>
+<span class="lineno">   90 </span><span class="spaces">                                    </span><span class="istickedoff">, cjRunCount = 0</span>
+<span class="lineno">   91 </span><span class="spaces">                                    </span><span class="istickedoff">, cjConsecutiveFailures = 0 }</span>
+<span class="lineno">   92 </span><span class="spaces">                              </span><span class="istickedoff">csCreate store job</span>
+<span class="lineno">   93 </span><span class="spaces">                              </span><span class="istickedoff">pure (Right job)</span></span>
+<span class="lineno">   94 </span>
+<span class="lineno">   95 </span>updateJob
+<span class="lineno">   96 </span>  :: CronStore
+<span class="lineno">   97 </span>  -&gt; CronJobId
+<span class="lineno">   98 </span>  -&gt; CronUpdate
+<span class="lineno">   99 </span>  -&gt; IO (Either Text CronJob)
+<span class="lineno">  100 </span><span class="decl"><span class="istickedoff">updateJob store jid upd = do</span>
+<span class="lineno">  101 </span><span class="spaces">  </span><span class="istickedoff">mJob &lt;- csRead store jid</span>
+<span class="lineno">  102 </span><span class="spaces">  </span><span class="istickedoff">case mJob of</span>
+<span class="lineno">  103 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure (Left <span class="nottickedoff">(&quot;cron job not found: &quot; &lt;&gt; cronJobIdText jid)</span>)</span>
+<span class="lineno">  104 </span><span class="spaces">    </span><span class="istickedoff">Just job -&gt; updateJobValidated store job upd</span></span>
+<span class="lineno">  105 </span>
+<span class="lineno">  106 </span>updateJobWhen
+<span class="lineno">  107 </span>  :: CronStore
+<span class="lineno">  108 </span>  -&gt; CronJobId
+<span class="lineno">  109 </span>  -&gt; (CronJob -&gt; Bool)
+<span class="lineno">  110 </span>  -&gt; CronUpdate
+<span class="lineno">  111 </span>  -&gt; IO (Either Text (Either CronJob CronJob))
+<span class="lineno">  112 </span><span class="decl"><span class="istickedoff">updateJobWhen store jid current upd = do</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">eApply &lt;- validateUpdate upd</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">case eApply of</span>
+<span class="lineno">  115 </span><span class="spaces">    </span><span class="istickedoff">Left e -&gt; pure (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">  116 </span><span class="spaces">    </span><span class="istickedoff">Right apply -&gt; do</span>
+<span class="lineno">  117 </span><span class="spaces">      </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">  118 </span><span class="spaces">      </span><span class="istickedoff">found &lt;- csModify store jid (\j -&gt; if current j then apply now j else j)</span>
+<span class="lineno">  119 </span><span class="spaces">      </span><span class="istickedoff">pure $ case found of</span>
+<span class="lineno">  120 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">Left (&quot;cron job not found: &quot; &lt;&gt; cronJobIdText jid)</span></span>
+<span class="lineno">  121 </span><span class="spaces">        </span><span class="istickedoff">Just j</span>
+<span class="lineno">  122 </span><span class="spaces">          </span><span class="istickedoff">| current j -&gt; Right (Right (apply now j))</span>
+<span class="lineno">  123 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; Right (Left j)</span></span>
+<span class="lineno">  124 </span>
+<span class="lineno">  125 </span>updateJobValidated :: CronStore -&gt; CronJob -&gt; CronUpdate -&gt; IO (Either Text CronJob)
+<span class="lineno">  126 </span><span class="decl"><span class="istickedoff">updateJobValidated store job upd = do</span>
+<span class="lineno">  127 </span><span class="spaces">  </span><span class="istickedoff">eApply &lt;- validateUpdate upd</span>
+<span class="lineno">  128 </span><span class="spaces">  </span><span class="istickedoff">case eApply of</span>
+<span class="lineno">  129 </span><span class="spaces">    </span><span class="istickedoff">Left e -&gt; pure (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">  130 </span><span class="spaces">    </span><span class="istickedoff">Right apply -&gt; do</span>
+<span class="lineno">  131 </span><span class="spaces">      </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">  132 </span><span class="spaces">      </span><span class="istickedoff">let updatedJob = apply now job</span>
+<span class="lineno">  133 </span><span class="spaces">      </span><span class="istickedoff">csSave store updatedJob</span>
+<span class="lineno">  134 </span><span class="spaces">      </span><span class="istickedoff">pure (Right updatedJob)</span></span>
+<span class="lineno">  135 </span>
+<span class="lineno">  136 </span>validateUpdate :: CronUpdate -&gt; IO (Either Text (UTCTime -&gt; CronJob -&gt; CronJob))
+<span class="lineno">  137 </span><span class="decl"><span class="istickedoff">validateUpdate upd</span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">| Just name &lt;- cuName upd</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">, T.null name || T.length name &gt; 100 =</span>
+<span class="lineno">  140 </span><span class="spaces">      </span><span class="istickedoff">pure (Left <span class="nottickedoff">&quot;name must be 1-100 characters&quot;</span>)</span>
+<span class="lineno">  141 </span><span class="spaces">  </span><span class="istickedoff">| Just prompt &lt;- cuPrompt upd</span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">, T.null prompt || T.length prompt &gt; 4000 =</span>
+<span class="lineno">  143 </span><span class="spaces">      </span><span class="istickedoff">pure (Left <span class="nottickedoff">&quot;prompt must be 1-4000 characters&quot;</span>)</span>
+<span class="lineno">  144 </span><span class="spaces">  </span><span class="istickedoff">| Just prompt &lt;- cuPrompt upd</span>
+<span class="lineno">  145 </span><span class="spaces">  </span><span class="istickedoff">, &quot;/&quot; `T.isPrefixOf` T.stripStart prompt =</span>
+<span class="lineno">  146 </span><span class="spaces">      </span><span class="istickedoff">pure (Left <span class="nottickedoff">&quot;prompt must not start with '/'&quot;</span>)</span>
+<span class="lineno">  147 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">  148 </span><span class="spaces">      </span><span class="istickedoff">case cuSchedule upd of</span>
+<span class="lineno">  149 </span><span class="spaces">        </span><span class="istickedoff">Just schedStr -&gt;</span>
+<span class="lineno">  150 </span><span class="spaces">          </span><span class="istickedoff">case mkCronExpr schedStr of</span>
+<span class="lineno">  151 </span><span class="spaces">            </span><span class="istickedoff">Left e -&gt; pure (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">  152 </span><span class="spaces">            </span><span class="istickedoff">Right _ -&gt; continueAfterSchedule</span>
+<span class="lineno">  153 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; continueAfterSchedule</span>
+<span class="lineno">  154 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  155 </span><span class="spaces">    </span><span class="istickedoff">continueAfterSchedule = do</span>
+<span class="lineno">  156 </span><span class="spaces">      </span><span class="istickedoff">mValidTz &lt;- validateTimezone (cuTimezone upd)</span>
+<span class="lineno">  157 </span><span class="spaces">      </span><span class="istickedoff">case mValidTz of</span>
+<span class="lineno">  158 </span><span class="spaces">        </span><span class="istickedoff">Left e -&gt; pure (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">  159 </span><span class="spaces">        </span><span class="istickedoff">Right mTz -&gt;</span>
+<span class="lineno">  160 </span><span class="spaces">          </span><span class="istickedoff">case validateAgentDefId (cuAgentDefId upd) of</span>
+<span class="lineno">  161 </span><span class="spaces">            </span><span class="istickedoff">Left e -&gt; pure (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">  162 </span><span class="spaces">            </span><span class="istickedoff">Right mValidAid -&gt;</span>
+<span class="lineno">  163 </span><span class="spaces">              </span><span class="istickedoff">case validateProvider (cuProvider upd) of</span>
+<span class="lineno">  164 </span><span class="spaces">                </span><span class="istickedoff">Left e -&gt; pure (Left <span class="nottickedoff">e</span>)</span>
+<span class="lineno">  165 </span><span class="spaces">                </span><span class="istickedoff">Right mValidProv -&gt;</span>
+<span class="lineno">  166 </span><span class="spaces">                  </span><span class="istickedoff">pure (Right (\now job -&gt; applyUpdate job upd mTz mValidAid mValidProv now))</span></span>
+<span class="lineno">  167 </span>
+<span class="lineno">  168 </span>applyUpdate
+<span class="lineno">  169 </span>  :: CronJob
+<span class="lineno">  170 </span>  -&gt; CronUpdate
+<span class="lineno">  171 </span>  -&gt; Maybe CronTimeZone
+<span class="lineno">  172 </span>  -&gt; Maybe Text
+<span class="lineno">  173 </span>  -&gt; Maybe Text
+<span class="lineno">  174 </span>  -&gt; UTCTime
+<span class="lineno">  175 </span>  -&gt; CronJob
+<span class="lineno">  176 </span><span class="decl"><span class="istickedoff">applyUpdate job upd mTz mValidAid mValidProv now = job</span>
+<span class="lineno">  177 </span><span class="spaces">  </span><span class="istickedoff">{ cjName     = fromMaybe (cjName job) (cuName upd)</span>
+<span class="lineno">  178 </span><span class="spaces">  </span><span class="istickedoff">, cjSchedule = case cuSchedule upd of</span>
+<span class="lineno">  179 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; cjSchedule job</span>
+<span class="lineno">  180 </span><span class="spaces">      </span><span class="istickedoff">Just sc -&gt;</span>
+<span class="lineno">  181 </span><span class="spaces">        </span><span class="istickedoff">case mkCronExpr sc of</span>
+<span class="lineno">  182 </span><span class="spaces">          </span><span class="istickedoff">Right e -&gt; e</span>
+<span class="lineno">  183 </span><span class="spaces">          </span><span class="istickedoff">Left _  -&gt; <span class="nottickedoff">cjSchedule job</span></span>
+<span class="lineno">  184 </span><span class="spaces">  </span><span class="istickedoff">, cjTimezone = mTz &lt;|&gt; cjTimezone job</span>
+<span class="lineno">  185 </span><span class="spaces">  </span><span class="istickedoff">, cjPrompt   = fromMaybe (cjPrompt job) (cuPrompt upd)</span>
+<span class="lineno">  186 </span><span class="spaces">  </span><span class="istickedoff">, cjAgentDefId = mValidAid &lt;|&gt; cjAgentDefId job</span>
+<span class="lineno">  187 </span><span class="spaces">  </span><span class="istickedoff">, cjProvider = applyTriState (cjProvider job) (cuProvider upd) mValidProv</span>
+<span class="lineno">  188 </span><span class="spaces">  </span><span class="istickedoff">, cjModel    = applyTriState (cjModel job) (cuModel upd)</span>
+<span class="lineno">  189 </span><span class="spaces">                   </span><span class="istickedoff">(validateModel (cuModel upd))</span>
+<span class="lineno">  190 </span><span class="spaces">  </span><span class="istickedoff">, cjEnabled  = fromMaybe (cjEnabled job) (cuEnabled upd)</span>
+<span class="lineno">  191 </span><span class="spaces">  </span><span class="istickedoff">, cjOneShot  = fromMaybe (cjOneShot job) (cuOneShot upd)</span>
+<span class="lineno">  192 </span><span class="spaces">  </span><span class="istickedoff">, cjUpdatedAt = now</span>
+<span class="lineno">  193 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  194 </span>
+<span class="lineno">  195 </span>applyTriState :: Maybe Text -&gt; Maybe Text -&gt; Maybe Text -&gt; Maybe Text
+<span class="lineno">  196 </span><span class="decl"><span class="istickedoff">applyTriState current supplied validated =</span>
+<span class="lineno">  197 </span><span class="spaces">  </span><span class="istickedoff">case supplied of</span>
+<span class="lineno">  198 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; current</span>
+<span class="lineno">  199 </span><span class="spaces">    </span><span class="istickedoff">Just raw</span>
+<span class="lineno">  200 </span><span class="spaces">      </span><span class="istickedoff">| T.null raw -&gt; Nothing</span>
+<span class="lineno">  201 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>  -&gt; validated</span></span>
+<span class="lineno">  202 </span>
+<span class="lineno">  203 </span>setJobEnabled :: CronStore -&gt; CronJobId -&gt; Bool -&gt; IO (Either Text CronJob)
+<span class="lineno">  204 </span><span class="decl"><span class="istickedoff">setJobEnabled store jid newEnabled = do</span>
+<span class="lineno">  205 </span><span class="spaces">  </span><span class="istickedoff">mJob &lt;- csRead store jid</span>
+<span class="lineno">  206 </span><span class="spaces">  </span><span class="istickedoff">case mJob of</span>
+<span class="lineno">  207 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure (Left <span class="nottickedoff">(&quot;cron job not found: &quot; &lt;&gt; cronJobIdText jid)</span>)</span>
+<span class="lineno">  208 </span><span class="spaces">    </span><span class="istickedoff">Just job -&gt; do</span>
+<span class="lineno">  209 </span><span class="spaces">      </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">  210 </span><span class="spaces">      </span><span class="istickedoff">let updatedJob = job { cjEnabled = newEnabled, cjUpdatedAt = now }</span>
+<span class="lineno">  211 </span><span class="spaces">      </span><span class="istickedoff">csSave store updatedJob</span>
+<span class="lineno">  212 </span><span class="spaces">      </span><span class="istickedoff">pure (Right updatedJob)</span></span>
+<span class="lineno">  213 </span>
+<span class="lineno">  214 </span>deleteJob :: CronStore -&gt; CronJobId -&gt; IO (Either Text ())
+<span class="lineno">  215 </span><span class="decl"><span class="istickedoff">deleteJob store jid = do</span>
+<span class="lineno">  216 </span><span class="spaces">  </span><span class="istickedoff">csDelete store jid</span>
+<span class="lineno">  217 </span><span class="spaces">  </span><span class="istickedoff">pure (Right ())</span></span>
+<span class="lineno">  218 </span>
+<span class="lineno">  219 </span>dedupSlug :: Text -&gt; [Text] -&gt; Text
+<span class="lineno">  220 </span><span class="decl"><span class="istickedoff">dedupSlug base existingIds</span>
+<span class="lineno">  221 </span><span class="spaces">  </span><span class="istickedoff">| base `notElem` existingIds = base</span>
+<span class="lineno">  222 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = go (2 :: Int)</span>
+<span class="lineno">  223 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  224 </span><span class="spaces">    </span><span class="istickedoff">go :: Int -&gt; Text</span>
+<span class="lineno">  225 </span><span class="spaces">    </span><span class="istickedoff">go n = let c = base &lt;&gt; &quot;-&quot; &lt;&gt; T.pack (show n)</span>
+<span class="lineno">  226 </span><span class="spaces">           </span><span class="istickedoff">in if <span class="tickonlytrue">c `notElem` existingIds</span> then c else <span class="nottickedoff">go (n + 1)</span></span></span>
+<span class="lineno">  227 </span>
+<span class="lineno">  228 </span>validateTimezone :: Maybe Text -&gt; IO (Either Text (Maybe CronTimeZone))
+<span class="lineno">  229 </span><span class="decl"><span class="istickedoff">validateTimezone Nothing = pure (Right Nothing)</span>
+<span class="lineno">  230 </span><span class="spaces"></span><span class="istickedoff">validateTimezone (Just tzStr) = case mkCronTimeZone tzStr of</span>
+<span class="lineno">  231 </span><span class="spaces">  </span><span class="istickedoff">Left e -&gt; <span class="nottickedoff">pure (Left e)</span></span>
+<span class="lineno">  232 </span><span class="spaces">  </span><span class="istickedoff">Right tz -&gt; do</span>
+<span class="lineno">  233 </span><span class="spaces">    </span><span class="istickedoff">eValid &lt;- validateCronTimeZone tz</span>
+<span class="lineno">  234 </span><span class="spaces">    </span><span class="istickedoff">pure $ case eValid of</span>
+<span class="lineno">  235 </span><span class="spaces">      </span><span class="istickedoff">Left e -&gt; Left <span class="nottickedoff">e</span></span>
+<span class="lineno">  236 </span><span class="spaces">      </span><span class="istickedoff">Right _ -&gt; Right (Just <span class="nottickedoff">tz</span>)</span></span>
+<span class="lineno">  237 </span>
+<span class="lineno">  238 </span>validateAgentDefId :: Maybe Text -&gt; Either Text (Maybe Text)
+<span class="lineno">  239 </span><span class="decl"><span class="istickedoff">validateAgentDefId Nothing = Right Nothing</span>
+<span class="lineno">  240 </span><span class="spaces"></span><span class="istickedoff">validateAgentDefId (Just aidStr) = case mkAgentDefId aidStr of</span>
+<span class="lineno">  241 </span><span class="spaces">  </span><span class="istickedoff">Left e -&gt; Left <span class="nottickedoff">e</span></span>
+<span class="lineno">  242 </span><span class="spaces">  </span><span class="istickedoff">Right _ -&gt; <span class="nottickedoff">Right (Just aidStr)</span></span></span>
+<span class="lineno">  243 </span>
+<span class="lineno">  244 </span>validateProvider :: Maybe Text -&gt; Either Text (Maybe Text)
+<span class="lineno">  245 </span><span class="decl"><span class="istickedoff">validateProvider Nothing = Right Nothing</span>
+<span class="lineno">  246 </span><span class="spaces"></span><span class="istickedoff">validateProvider (Just provStr)</span>
+<span class="lineno">  247 </span><span class="spaces">  </span><span class="istickedoff">| T.null provStr = Right Nothing</span>
+<span class="lineno">  248 </span><span class="spaces">  </span><span class="istickedoff">| isProviderName provStr = Right (Just provStr)</span>
+<span class="lineno">  249 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Left <span class="nottickedoff">(&quot;invalid provider name: &quot; &lt;&gt; provStr)</span></span></span>
+<span class="lineno">  250 </span>
+<span class="lineno">  251 </span>validateModel :: Maybe Text -&gt; Maybe Text
+<span class="lineno">  252 </span><span class="decl"><span class="istickedoff">validateModel Nothing = Nothing</span>
+<span class="lineno">  253 </span><span class="spaces"></span><span class="istickedoff">validateModel (Just m) = if T.null m then Nothing else Just m</span></span>
+
+</pre>
+</body>
+</html>

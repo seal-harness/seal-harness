@@ -1,0 +1,94 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE DeriveAnyClass #-}
+<span class="lineno">    2 </span>{-# LANGUAGE DeriveGeneric #-}
+<span class="lineno">    3 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    4 </span>module Seal.Handles.Harness
+<span class="lineno">    5 </span>  ( HarnessStatus (..)
+<span class="lineno">    6 </span>  , HarnessError (..)
+<span class="lineno">    7 </span>  , HarnessHandle (..)
+<span class="lineno">    8 </span>  , noOpHarnessHandle
+<span class="lineno">    9 </span>  , stripAnsi
+<span class="lineno">   10 </span>  , stripControl
+<span class="lineno">   11 </span>  ) where
+<span class="lineno">   12 </span>
+<span class="lineno">   13 </span>import Data.Aeson (FromJSON, ToJSON)
+<span class="lineno">   14 </span>import Data.Char (isControl)
+<span class="lineno">   15 </span>import Data.Text (Text)
+<span class="lineno">   16 </span>import Data.Text qualified as T
+<span class="lineno">   17 </span>import GHC.Generics (Generic)
+<span class="lineno">   18 </span>
+<span class="lineno">   19 </span>data HarnessStatus
+<span class="lineno">   20 </span>  = HsIdle | HsThinking | HsAwaitingInput | HsExited | HsOrphaned
+<span class="lineno">   21 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">   22 </span>  deriving anyclass (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON</span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON</span></span></span></span></span></span>)
+<span class="lineno">   23 </span>
+<span class="lineno">   24 </span>data HarnessError
+<span class="lineno">   25 </span>  = HeSpawnFailed Text
+<span class="lineno">   26 </span>  | HeCaptureFailed Text
+<span class="lineno">   27 </span>  | HeStopFailed Text
+<span class="lineno">   28 </span>  | HeNotFound Text
+<span class="lineno">   29 </span>  | HeTmuxMissing
+<span class="lineno">   30 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   31 </span>
+<span class="lineno">   32 </span>data HarnessHandle = HarnessHandle
+<span class="lineno">   33 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">hhSend</span></span></span>     :: Text -&gt; IO (Either HarnessError ())
+<span class="lineno">   34 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">hhReceive</span></span></span>  :: IO (Either HarnessError [Text])
+<span class="lineno">   35 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">hhSnapshot</span></span></span> :: IO (Either HarnessError Text)
+<span class="lineno">   36 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">hhStatus</span></span></span>   :: IO (Either HarnessError HarnessStatus)
+<span class="lineno">   37 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">hhStop</span></span></span>     :: IO (Either HarnessError ())
+<span class="lineno">   38 </span>  }
+<span class="lineno">   39 </span>
+<span class="lineno">   40 </span>noOpHarnessHandle :: HarnessHandle
+<span class="lineno">   41 </span><span class="decl"><span class="istickedoff">noOpHarnessHandle = HarnessHandle</span>
+<span class="lineno">   42 </span><span class="spaces">  </span><span class="istickedoff">{ hhSend     = \_ -&gt; pure (Right ())</span>
+<span class="lineno">   43 </span><span class="spaces">  </span><span class="istickedoff">, hhReceive  = pure (Right [])</span>
+<span class="lineno">   44 </span><span class="spaces">  </span><span class="istickedoff">, hhSnapshot = pure (Right &quot;&quot;)</span>
+<span class="lineno">   45 </span><span class="spaces">  </span><span class="istickedoff">, hhStatus   = pure (Right HsIdle)</span>
+<span class="lineno">   46 </span><span class="spaces">  </span><span class="istickedoff">, hhStop     = pure (Right ())</span>
+<span class="lineno">   47 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">   48 </span>
+<span class="lineno">   49 </span>stripAnsi :: Text -&gt; Text
+<span class="lineno">   50 </span><span class="decl"><span class="istickedoff">stripAnsi = T.unfoldr go</span>
+<span class="lineno">   51 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   52 </span><span class="spaces">    </span><span class="istickedoff">go s</span>
+<span class="lineno">   53 </span><span class="spaces">      </span><span class="istickedoff">| T.null s = Nothing</span>
+<span class="lineno">   54 </span><span class="spaces">      </span><span class="istickedoff">| T.head s == '\x1b' = case T.uncons s of</span>
+<span class="lineno">   55 </span><span class="spaces">          </span><span class="istickedoff">Just ('\x1b', s1)</span>
+<span class="lineno">   56 </span><span class="spaces">            </span><span class="istickedoff">| Just ('[', s2) &lt;- T.uncons s1 -&gt;</span>
+<span class="lineno">   57 </span><span class="spaces">                </span><span class="istickedoff">let rest = dropCsi s2</span>
+<span class="lineno">   58 </span><span class="spaces">                </span><span class="istickedoff">in go rest</span>
+<span class="lineno">   59 </span><span class="spaces">            </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> -&gt; <span class="nottickedoff">go s1</span></span>
+<span class="lineno">   60 </span><span class="spaces">          </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">   61 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Just (T.head s, T.tail s)</span>
+<span class="lineno">   62 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">   63 </span><span class="spaces">    </span><span class="istickedoff">dropCsi s =</span>
+<span class="lineno">   64 </span><span class="spaces">      </span><span class="istickedoff">let afterParams = T.dropWhile (\c -&gt; c &gt;= '\x30' &amp;&amp; c &lt;= '\x3f') s</span>
+<span class="lineno">   65 </span><span class="spaces">          </span><span class="istickedoff">afterInter  = T.dropWhile (\c -&gt; c &gt;= '\x20' &amp;&amp; c &lt;= '\x2f') afterParams</span>
+<span class="lineno">   66 </span><span class="spaces">      </span><span class="istickedoff">in case T.uncons afterInter of</span>
+<span class="lineno">   67 </span><span class="spaces">           </span><span class="istickedoff">Just (_final, rest) -&gt; rest</span>
+<span class="lineno">   68 </span><span class="spaces">           </span><span class="istickedoff">Nothing             -&gt; <span class="nottickedoff">T.empty</span></span></span>
+<span class="lineno">   69 </span>
+<span class="lineno">   70 </span>stripControl :: Text -&gt; Text
+<span class="lineno">   71 </span><span class="decl"><span class="istickedoff">stripControl = T.filter (not . isControl)</span></span>
+
+</pre>
+</body>
+</html>

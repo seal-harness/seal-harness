@@ -1,0 +1,71 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Command.Background
+<span class="lineno">    3 </span>  ( BgRunner(..)
+<span class="lineno">    4 </span>  , backgroundCommandSpec
+<span class="lineno">    5 </span>  , runBackground
+<span class="lineno">    6 </span>  ) where
+<span class="lineno">    7 </span>
+<span class="lineno">    8 </span>import Data.Text (Text)
+<span class="lineno">    9 </span>import Data.Text qualified as T
+<span class="lineno">   10 </span>import Options.Applicative
+<span class="lineno">   11 </span>  ( Parser, ParserInfo, (&lt;**&gt;), header, help, helper, info, many, metavar
+<span class="lineno">   12 </span>  , progDesc, strArgument )
+<span class="lineno">   13 </span>
+<span class="lineno">   14 </span>import Seal.Channel.Caps (ChannelCaps (..))
+<span class="lineno">   15 </span>import Seal.Command.Spec
+<span class="lineno">   16 </span>  ( Availability (..), CommandAction (..), CommandGroup (..), commandAction
+<span class="lineno">   17 </span>  , CommandName (..), CommandSpec (..) )
+<span class="lineno">   18 </span>
+<span class="lineno">   19 </span>newtype BgRunner = BgRunner { <span class="istickedoff"><span class="decl"><span class="istickedoff">runBg</span></span></span> :: Text -&gt; IO () }
+<span class="lineno">   20 </span>
+<span class="lineno">   21 </span>backgroundCommandSpec :: BgRunner -&gt; CommandSpec
+<span class="lineno">   22 </span><span class="decl"><span class="istickedoff">backgroundCommandSpec runner = CommandSpec</span>
+<span class="lineno">   23 </span><span class="spaces">  </span><span class="istickedoff">{ csName         = CommandName &quot;bg&quot;</span>
+<span class="lineno">   24 </span><span class="spaces">  </span><span class="istickedoff">, csAliases      = <span class="nottickedoff">[]</span></span>
+<span class="lineno">   25 </span><span class="spaces">  </span><span class="istickedoff">, csGroup        = GroupGeneral</span>
+<span class="lineno">   26 </span><span class="spaces">  </span><span class="istickedoff">, csSynopsis     = &quot;Run a prompt in a fresh session and reply with the result&quot;</span>
+<span class="lineno">   27 </span><span class="spaces">  </span><span class="istickedoff">, csParserInfo   = bgParserInfo runner</span>
+<span class="lineno">   28 </span><span class="spaces">  </span><span class="istickedoff">, csAvailability = <span class="nottickedoff">AlwaysAvailable</span></span>
+<span class="lineno">   29 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">   30 </span>
+<span class="lineno">   31 </span>bgParserInfo :: BgRunner -&gt; ParserInfo CommandAction
+<span class="lineno">   32 </span><span class="decl"><span class="istickedoff">bgParserInfo runner =</span>
+<span class="lineno">   33 </span><span class="spaces">  </span><span class="istickedoff">info (bgParser runner &lt;**&gt; helper)</span>
+<span class="lineno">   34 </span><span class="spaces">    </span><span class="istickedoff">(  progDesc <span class="nottickedoff">&quot;Run a prompt in a fresh session and reply with the result&quot;</span></span>
+<span class="lineno">   35 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; header <span class="nottickedoff">&quot;bg — run a prompt in a fresh background session&quot;</span></span>
+<span class="lineno">   36 </span><span class="spaces">    </span><span class="istickedoff">)</span></span>
+<span class="lineno">   37 </span>
+<span class="lineno">   38 </span>bgParser :: BgRunner -&gt; Parser CommandAction
+<span class="lineno">   39 </span><span class="decl"><span class="istickedoff">bgParser runner =</span>
+<span class="lineno">   40 </span><span class="spaces">  </span><span class="istickedoff">runBackground runner . T.intercalate &quot; &quot; &lt;$&gt; many wordArg</span>
+<span class="lineno">   41 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   42 </span><span class="spaces">    </span><span class="istickedoff">wordArg = strArgument (metavar <span class="nottickedoff">&quot;PROMPT...&quot;</span> &lt;&gt; help <span class="nottickedoff">&quot;The prompt to run&quot;</span>)</span></span>
+<span class="lineno">   43 </span>
+<span class="lineno">   44 </span>runBackground :: BgRunner -&gt; Text -&gt; CommandAction
+<span class="lineno">   45 </span><span class="decl"><span class="istickedoff">runBackground runner prompt = commandAction $ \caps -&gt;</span>
+<span class="lineno">   46 </span><span class="spaces">  </span><span class="istickedoff">if T.null (T.strip prompt)</span>
+<span class="lineno">   47 </span><span class="spaces">    </span><span class="istickedoff">then ccSend caps &quot;usage: /bg &lt;prompt&gt;&quot;</span>
+<span class="lineno">   48 </span><span class="spaces">    </span><span class="istickedoff">else runBg runner prompt</span></span>
+
+</pre>
+</body>
+</html>

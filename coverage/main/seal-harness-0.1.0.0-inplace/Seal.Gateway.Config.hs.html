@@ -1,0 +1,228 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>module Seal.Gateway.Config
+<span class="lineno">    3 </span>  ( GatewayConfig (..)
+<span class="lineno">    4 </span>  , PartialGatewayConfig (..)
+<span class="lineno">    5 </span>  , defaultGatewayConfig
+<span class="lineno">    6 </span>  , gatewayConfigCodec
+<span class="lineno">    7 </span>  , gatewayTableCodec
+<span class="lineno">    8 </span>  , loadLegacyGatewayTable
+<span class="lineno">    9 </span>  , withGatewayDefaults
+<span class="lineno">   10 </span>  , tlsEnabled
+<span class="lineno">   11 </span>  , effectiveTlsPaths
+<span class="lineno">   12 </span>  , tlsConfigError
+<span class="lineno">   13 </span>  , tlsOriginError
+<span class="lineno">   14 </span>  , gatewayHostError
+<span class="lineno">   15 </span>  , hostResolves
+<span class="lineno">   16 </span>  , gatewayHostResolutionError
+<span class="lineno">   17 </span>  ) where
+<span class="lineno">   18 </span>
+<span class="lineno">   19 </span>import Control.Exception (IOException, try)
+<span class="lineno">   20 </span>import Data.Char (isSpace)
+<span class="lineno">   21 </span>import Data.Maybe (fromMaybe, isJust)
+<span class="lineno">   22 </span>import Data.Text (Text)
+<span class="lineno">   23 </span>import Data.Text qualified as T
+<span class="lineno">   24 </span>import Data.Text.IO qualified as TIO
+<span class="lineno">   25 </span>import Network.Socket
+<span class="lineno">   26 </span>  ( AddrInfo (..), AddrInfoFlag (AI_PASSIVE), SocketType (Stream), defaultHints
+<span class="lineno">   27 </span>  , getAddrInfo )
+<span class="lineno">   28 </span>import System.Directory (doesFileExist)
+<span class="lineno">   29 </span>import Validation (Validation (..))
+<span class="lineno">   30 </span>
+<span class="lineno">   31 </span>import Toml ((.=))
+<span class="lineno">   32 </span>import Toml qualified
+<span class="lineno">   33 </span>
+<span class="lineno">   34 </span>data GatewayConfig = GatewayConfig
+<span class="lineno">   35 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">gcPort</span></span></span>           :: Int
+<span class="lineno">   36 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">gcHost</span></span></span>           :: Text
+<span class="lineno">   37 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">gcStaticDir</span></span></span>      :: Maybe Text
+<span class="lineno">   38 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">gcAllowedOrigins</span></span></span> :: [Text]
+<span class="lineno">   39 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">gcFileExplorerEnabled</span></span></span> :: Maybe Bool
+<span class="lineno">   40 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">gcFileDownloadPromptBytes</span></span></span> :: Maybe Int
+<span class="lineno">   41 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">gcFileDownloadChunkBytes</span></span></span> :: Maybe Int
+<span class="lineno">   42 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">gcFileDownloadAllowBlocked</span></span></span> :: Maybe Bool
+<span class="lineno">   43 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">gcTlsCert</span></span></span>        :: Maybe Text
+<span class="lineno">   44 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">gcTlsKey</span></span></span>         :: Maybe Text
+<span class="lineno">   45 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">gcTls</span></span></span>            :: Bool
+<span class="lineno">   46 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">gcTlsHosts</span></span></span>       :: [Text]
+<span class="lineno">   47 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   48 </span>
+<span class="lineno">   49 </span>defaultGatewayConfig :: GatewayConfig
+<span class="lineno">   50 </span><span class="decl"><span class="istickedoff">defaultGatewayConfig = GatewayConfig</span>
+<span class="lineno">   51 </span><span class="spaces">  </span><span class="istickedoff">{ gcPort = 8080</span>
+<span class="lineno">   52 </span><span class="spaces">  </span><span class="istickedoff">, gcHost = &quot;localhost&quot;</span>
+<span class="lineno">   53 </span><span class="spaces">  </span><span class="istickedoff">, gcStaticDir = Nothing</span>
+<span class="lineno">   54 </span><span class="spaces">  </span><span class="istickedoff">, gcAllowedOrigins = [&quot;http://localhost:8080&quot;]</span>
+<span class="lineno">   55 </span><span class="spaces">  </span><span class="istickedoff">, gcFileExplorerEnabled = Nothing</span>
+<span class="lineno">   56 </span><span class="spaces">  </span><span class="istickedoff">, gcFileDownloadPromptBytes = Nothing</span>
+<span class="lineno">   57 </span><span class="spaces">  </span><span class="istickedoff">, gcFileDownloadChunkBytes = Nothing</span>
+<span class="lineno">   58 </span><span class="spaces">  </span><span class="istickedoff">, gcFileDownloadAllowBlocked = Nothing</span>
+<span class="lineno">   59 </span><span class="spaces">  </span><span class="istickedoff">, gcTlsCert = Nothing</span>
+<span class="lineno">   60 </span><span class="spaces">  </span><span class="istickedoff">, gcTlsKey = Nothing</span>
+<span class="lineno">   61 </span><span class="spaces">  </span><span class="istickedoff">, gcTls = False</span>
+<span class="lineno">   62 </span><span class="spaces">  </span><span class="istickedoff">, gcTlsHosts = []</span>
+<span class="lineno">   63 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">   64 </span>
+<span class="lineno">   65 </span>gatewayHostError :: Text -&gt; Maybe Text
+<span class="lineno">   66 </span><span class="decl"><span class="istickedoff">gatewayHostError raw</span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">| T.null (T.strip raw) = Just (hostRefusal &quot;it is empty or blank&quot; emptyFix)</span>
+<span class="lineno">   68 </span><span class="spaces">  </span><span class="istickedoff">| T.any isSpace raw    = Just <span class="nottickedoff">(hostRefusal &quot;it contains whitespace&quot; spacedFix)</span></span>
+<span class="lineno">   69 </span><span class="spaces">  </span><span class="istickedoff">| T.any (== '/') raw   = Just <span class="nottickedoff">(hostRefusal &quot;it looks like a URL or a path&quot; bareFix)</span></span>
+<span class="lineno">   70 </span><span class="spaces">  </span><span class="istickedoff">| T.any (`elem` bracketed) raw =</span>
+<span class="lineno">   71 </span><span class="spaces">      </span><span class="istickedoff">Just <span class="nottickedoff">(hostRefusal &quot;it is bracketed&quot;</span></span>
+<span class="lineno">   72 </span><span class="spaces">             </span><span class="istickedoff"><span class="nottickedoff">&quot;write an IPv6 literal without brackets, e.g. \&quot;::1\&quot;&quot;)</span></span>
+<span class="lineno">   73 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Nothing</span>
+<span class="lineno">   74 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   75 </span><span class="spaces">    </span><span class="istickedoff">bracketed = &quot;[]&quot; :: String</span>
+<span class="lineno">   76 </span><span class="spaces">    </span><span class="istickedoff">emptyFix = &quot;set a hostname (\&quot;localhost\&quot;) or a wildcard (\&quot;0.0.0.0\&quot;)&quot;</span>
+<span class="lineno">   77 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">spacedFix = &quot;remove the surrounding or embedded whitespace: \&quot;localhost\&quot;&quot;</span></span>
+<span class="lineno">   78 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">bareFix = &quot;write the bare host or address, e.g. \&quot;localhost\&quot; or \&quot;0.0.0.0\&quot;&quot;</span></span></span>
+<span class="lineno">   79 </span>
+<span class="lineno">   80 </span>hostRefusal :: Text -&gt; Text -&gt; Text
+<span class="lineno">   81 </span><span class="decl"><span class="istickedoff">hostRefusal why fix =</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">&quot;[gateway] host is not a bindable address: &quot; &lt;&gt; why &lt;&gt; &quot;.\n  &quot; &lt;&gt; fix</span></span>
+<span class="lineno">   83 </span>
+<span class="lineno">   84 </span>hostResolves :: Text -&gt; IO Bool
+<span class="lineno">   85 </span><span class="decl"><span class="istickedoff">hostResolves raw = do</span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">let hints = defaultHints { addrFlags = [AI_PASSIVE], addrSocketType = Stream }</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">resolved &lt;-</span>
+<span class="lineno">   88 </span><span class="spaces">    </span><span class="istickedoff">try (getAddrInfo (Just hints) (Just (T.unpack raw)) Nothing)</span>
+<span class="lineno">   89 </span><span class="spaces">      </span><span class="istickedoff">:: IO (Either IOException [AddrInfo])</span>
+<span class="lineno">   90 </span><span class="spaces">  </span><span class="istickedoff">pure (either <span class="nottickedoff">(const False)</span> (not . null) resolved)</span></span>
+<span class="lineno">   91 </span>
+<span class="lineno">   92 </span>gatewayHostResolutionError :: (Text -&gt; IO Bool) -&gt; Text -&gt; IO (Maybe Text)
+<span class="lineno">   93 </span><span class="decl"><span class="istickedoff">gatewayHostResolutionError resolves raw = do</span>
+<span class="lineno">   94 </span><span class="spaces">  </span><span class="istickedoff">ok &lt;- resolves raw</span>
+<span class="lineno">   95 </span><span class="spaces">  </span><span class="istickedoff">pure $ if ok</span>
+<span class="lineno">   96 </span><span class="spaces">    </span><span class="istickedoff">then Nothing</span>
+<span class="lineno">   97 </span><span class="spaces">    </span><span class="istickedoff">else Just</span>
+<span class="lineno">   98 </span><span class="spaces">      </span><span class="istickedoff">(&quot;[gateway] host = \&quot;&quot; &lt;&gt; raw &lt;&gt; &quot;\&quot; does not resolve to any address.\n&quot;</span>
+<span class="lineno">   99 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;  Fix or remove the line (the default is \&quot;localhost\&quot;), or set\n&quot;</span>
+<span class="lineno">  100 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;  host = \&quot;0.0.0.0\&quot; to bind every interface.&quot;)</span></span>
+<span class="lineno">  101 </span>
+<span class="lineno">  102 </span>gatewayConfigCodec :: Toml.TomlCodec PartialGatewayConfig
+<span class="lineno">  103 </span><span class="decl"><span class="istickedoff">gatewayConfigCodec = PartialGatewayConfig</span>
+<span class="lineno">  104 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dimap (fmap fromIntegral) (fmap fromIntegral) (Toml.dioptional (Toml.integer &quot;port&quot;)) .= pgcPort</span>
+<span class="lineno">  105 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;host&quot;) .= pgcHost</span>
+<span class="lineno">  106 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;static_dir&quot;) .= pgcStaticDir</span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; originsCodec .= pgcAllowedOrigins</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.bool &quot;file_explorer_enabled&quot;) .= pgcFileExplorerEnabled</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dimap (fmap <span class="nottickedoff">fromIntegral</span>) (fmap <span class="nottickedoff">fromIntegral</span>) (Toml.dioptional (Toml.integer &quot;file_download_prompt_bytes&quot;)) .= pgcFileDownloadPromptBytes</span>
+<span class="lineno">  110 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dimap (fmap <span class="nottickedoff">fromIntegral</span>) (fmap <span class="nottickedoff">fromIntegral</span>) (Toml.dioptional (Toml.integer &quot;file_download_chunk_bytes&quot;)) .= pgcFileDownloadChunkBytes</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.bool &quot;file_download_allow_blocked&quot;) .= pgcFileDownloadAllowBlocked</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;tls_cert&quot;) .= pgcTlsCert</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;tls_key&quot;) .= pgcTlsKey</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.bool &quot;tls&quot;) .= pgcTls</span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; hostsCodec .= pgcTlsHosts</span></span>
+<span class="lineno">  116 </span>
+<span class="lineno">  117 </span>gatewayTableCodec :: Toml.TomlCodec (Maybe PartialGatewayConfig)
+<span class="lineno">  118 </span><span class="decl"><span class="istickedoff">gatewayTableCodec = Toml.dioptional (Toml.table gatewayConfigCodec &quot;gateway&quot;)</span></span>
+<span class="lineno">  119 </span>
+<span class="lineno">  120 </span>loadLegacyGatewayTable :: FilePath -&gt; IO (Maybe PartialGatewayConfig)
+<span class="lineno">  121 </span><span class="decl"><span class="istickedoff">loadLegacyGatewayTable path = do</span>
+<span class="lineno">  122 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist path</span>
+<span class="lineno">  123 </span><span class="spaces">  </span><span class="istickedoff">if not exists then pure Nothing else do</span>
+<span class="lineno">  124 </span><span class="spaces">    </span><span class="istickedoff">outcome &lt;- try (TIO.readFile path) :: IO (Either IOException Text)</span>
+<span class="lineno">  125 </span><span class="spaces">    </span><span class="istickedoff">pure $ case outcome of</span>
+<span class="lineno">  126 </span><span class="spaces">      </span><span class="istickedoff">Left _     -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  127 </span><span class="spaces">      </span><span class="istickedoff">Right text -&gt; case Toml.parse text of</span>
+<span class="lineno">  128 </span><span class="spaces">        </span><span class="istickedoff">Left _     -&gt; Nothing</span>
+<span class="lineno">  129 </span><span class="spaces">        </span><span class="istickedoff">Right toml -&gt; case Toml.runTomlCodec gatewayTableCodec toml of</span>
+<span class="lineno">  130 </span><span class="spaces">          </span><span class="istickedoff">Success table -&gt; table</span>
+<span class="lineno">  131 </span><span class="spaces">          </span><span class="istickedoff">Failure _     -&gt; <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  132 </span>
+<span class="lineno">  133 </span>data PartialGatewayConfig = PartialGatewayConfig
+<span class="lineno">  134 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">pgcPort</span></span></span>           :: Maybe Int
+<span class="lineno">  135 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pgcHost</span></span></span>           :: Maybe Text
+<span class="lineno">  136 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pgcStaticDir</span></span></span>      :: Maybe Text
+<span class="lineno">  137 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pgcAllowedOrigins</span></span></span> :: [Text]
+<span class="lineno">  138 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pgcFileExplorerEnabled</span></span></span> :: Maybe Bool
+<span class="lineno">  139 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pgcFileDownloadPromptBytes</span></span></span> :: Maybe Int
+<span class="lineno">  140 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pgcFileDownloadChunkBytes</span></span></span> :: Maybe Int
+<span class="lineno">  141 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pgcFileDownloadAllowBlocked</span></span></span> :: Maybe Bool
+<span class="lineno">  142 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pgcTlsCert</span></span></span>        :: Maybe Text
+<span class="lineno">  143 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pgcTlsKey</span></span></span>         :: Maybe Text
+<span class="lineno">  144 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pgcTls</span></span></span>            :: Maybe Bool
+<span class="lineno">  145 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pgcTlsHosts</span></span></span>       :: [Text]
+<span class="lineno">  146 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  147 </span>
+<span class="lineno">  148 </span>withGatewayDefaults :: PartialGatewayConfig -&gt; GatewayConfig
+<span class="lineno">  149 </span><span class="decl"><span class="istickedoff">withGatewayDefaults p = GatewayConfig</span>
+<span class="lineno">  150 </span><span class="spaces">  </span><span class="istickedoff">{ gcPort           = fromMaybe (gcPort defaultGatewayConfig) (pgcPort p)</span>
+<span class="lineno">  151 </span><span class="spaces">  </span><span class="istickedoff">, gcHost           = fromMaybe (gcHost defaultGatewayConfig) (pgcHost p)</span>
+<span class="lineno">  152 </span><span class="spaces">  </span><span class="istickedoff">, gcStaticDir      = pgcStaticDir p</span>
+<span class="lineno">  153 </span><span class="spaces">  </span><span class="istickedoff">, gcAllowedOrigins = if null (pgcAllowedOrigins p)</span>
+<span class="lineno">  154 </span><span class="spaces">                         </span><span class="istickedoff">then gcAllowedOrigins defaultGatewayConfig</span>
+<span class="lineno">  155 </span><span class="spaces">                         </span><span class="istickedoff">else pgcAllowedOrigins p</span>
+<span class="lineno">  156 </span><span class="spaces">  </span><span class="istickedoff">, gcFileExplorerEnabled = pgcFileExplorerEnabled p</span>
+<span class="lineno">  157 </span><span class="spaces">  </span><span class="istickedoff">, gcFileDownloadPromptBytes = pgcFileDownloadPromptBytes p</span>
+<span class="lineno">  158 </span><span class="spaces">  </span><span class="istickedoff">, gcFileDownloadChunkBytes = pgcFileDownloadChunkBytes p</span>
+<span class="lineno">  159 </span><span class="spaces">  </span><span class="istickedoff">, gcFileDownloadAllowBlocked = pgcFileDownloadAllowBlocked p</span>
+<span class="lineno">  160 </span><span class="spaces">  </span><span class="istickedoff">, gcTlsCert        = pgcTlsCert p</span>
+<span class="lineno">  161 </span><span class="spaces">  </span><span class="istickedoff">, gcTlsKey         = pgcTlsKey p</span>
+<span class="lineno">  162 </span><span class="spaces">  </span><span class="istickedoff">, gcTls            = fromMaybe False (pgcTls p)</span>
+<span class="lineno">  163 </span><span class="spaces">  </span><span class="istickedoff">, gcTlsHosts       = pgcTlsHosts p</span>
+<span class="lineno">  164 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  165 </span>
+<span class="lineno">  166 </span>originsCodec :: Toml.TomlCodec [Text]
+<span class="lineno">  167 </span><span class="decl"><span class="istickedoff">originsCodec = Toml.dimap Just maybeToList (Toml.dioptional (Toml.arrayOf Toml._Text &quot;allowed_origins&quot;))</span>
+<span class="lineno">  168 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  169 </span><span class="spaces">    </span><span class="istickedoff">maybeToList Nothing   = []</span>
+<span class="lineno">  170 </span><span class="spaces">    </span><span class="istickedoff">maybeToList (Just xs) = xs</span></span>
+<span class="lineno">  171 </span>
+<span class="lineno">  172 </span>hostsCodec :: Toml.TomlCodec [Text]
+<span class="lineno">  173 </span><span class="decl"><span class="istickedoff">hostsCodec = Toml.dimap Just maybeToList (Toml.dioptional (Toml.arrayOf Toml._Text &quot;tls_hosts&quot;))</span>
+<span class="lineno">  174 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  175 </span><span class="spaces">    </span><span class="istickedoff">maybeToList Nothing   = []</span>
+<span class="lineno">  176 </span><span class="spaces">    </span><span class="istickedoff">maybeToList (Just xs) = xs</span></span>
+<span class="lineno">  177 </span>
+<span class="lineno">  178 </span>tlsEnabled :: GatewayConfig -&gt; Bool
+<span class="lineno">  179 </span><span class="decl"><span class="istickedoff">tlsEnabled cfg = gcTls cfg || (isJust (gcTlsCert cfg) &amp;&amp; isJust (gcTlsKey cfg))</span></span>
+<span class="lineno">  180 </span>
+<span class="lineno">  181 </span>effectiveTlsPaths :: FilePath -&gt; FilePath -&gt; GatewayConfig -&gt; (FilePath, FilePath)
+<span class="lineno">  182 </span><span class="decl"><span class="istickedoff">effectiveTlsPaths defaultCert defaultKey cfg =</span>
+<span class="lineno">  183 </span><span class="spaces">  </span><span class="istickedoff">( maybe defaultCert T.unpack (gcTlsCert cfg)</span>
+<span class="lineno">  184 </span><span class="spaces">  </span><span class="istickedoff">, maybe defaultKey T.unpack (gcTlsKey cfg) )</span></span>
+<span class="lineno">  185 </span>
+<span class="lineno">  186 </span>tlsConfigError :: GatewayConfig -&gt; Maybe Text
+<span class="lineno">  187 </span><span class="decl"><span class="istickedoff">tlsConfigError cfg = case (gcTlsCert cfg, gcTlsKey cfg) of</span>
+<span class="lineno">  188 </span><span class="spaces">  </span><span class="istickedoff">(Nothing, Nothing) -&gt; Nothing</span>
+<span class="lineno">  189 </span><span class="spaces">  </span><span class="istickedoff">(Just _, Just _)   -&gt; Nothing</span>
+<span class="lineno">  190 </span><span class="spaces">  </span><span class="istickedoff">(Just _, Nothing)  -&gt;</span>
+<span class="lineno">  191 </span><span class="spaces">    </span><span class="istickedoff">Just <span class="nottickedoff">&quot;[gateway] tls_cert is set but tls_key is not: both are required to serve HTTPS.&quot;</span></span>
+<span class="lineno">  192 </span><span class="spaces">  </span><span class="istickedoff">(Nothing, Just _)  -&gt;</span>
+<span class="lineno">  193 </span><span class="spaces">    </span><span class="istickedoff">Just <span class="nottickedoff">&quot;[gateway] tls_key is set but tls_cert is not: both are required to serve HTTPS.&quot;</span></span></span>
+<span class="lineno">  194 </span>
+<span class="lineno">  195 </span>tlsOriginError :: Bool -&gt; Maybe Text -&gt; Maybe Text
+<span class="lineno">  196 </span><span class="decl"><span class="istickedoff">tlsOriginError tls mOrigin</span>
+<span class="lineno">  197 </span><span class="spaces">  </span><span class="istickedoff">| not tls = Nothing</span>
+<span class="lineno">  198 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = case mOrigin of</span>
+<span class="lineno">  199 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; Nothing</span>
+<span class="lineno">  200 </span><span class="spaces">      </span><span class="istickedoff">Just o</span>
+<span class="lineno">  201 </span><span class="spaces">        </span><span class="istickedoff">| &quot;https://&quot; `T.isPrefixOf` o -&gt; Nothing</span>
+<span class="lineno">  202 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt;</span>
+<span class="lineno">  203 </span><span class="spaces">            </span><span class="istickedoff">Just (&quot;[gateway] tls_cert/tls_key are set but [access_control] origin is \&quot;&quot;</span>
+<span class="lineno">  204 </span><span class="spaces">                   </span><span class="istickedoff">&lt;&gt; o &lt;&gt; &quot;\&quot;.\n  Clients will reach this gateway over https, so set origin to &quot;</span>
+<span class="lineno">  205 </span><span class="spaces">                   </span><span class="istickedoff">&lt;&gt; &quot;the https URL they use (rp_id follows from its host).&quot;)</span></span>
+
+</pre>
+</body>
+</html>
